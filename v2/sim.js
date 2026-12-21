@@ -173,14 +173,54 @@
   }
 
   // ---------- suggestions: try one more unit everywhere, rank by improvement ----------
-  function suggest(jobs, fleet, tm, opt, candidates, tiers) {
+  // ---------- costs ----------
+  // costs = { unit: {ALS, BLS, FLY}, station: price of the next new EMS station, levels: [to L1, to L2, ... to L5] }
+  // A blank (null) price makes the cost unknown. Bays = level + 1, so a station needs level (units - 1).
+  const num = v => (v === '' || v == null || isNaN(+v)) ? null : +v;
+  // Station price rises with the number of stations of that type (N = count after buying):
+  //   base + 2 × base × log2(N − 23), so it stays at the base price up to the 24th station
+  function stationPrice(n, base) {
+    if (base == null) return null;
+    return n - 23 <= 1 ? base : Math.round(base + 2 * base * Math.log2(n - 23));
+  }
+  // newBefore = new stations already opened earlier in the plan
+  function marginalCost(c, addedBefore, tier, costs, newBefore) {
+    if (!costs) return null;
+    let total = num(costs.unit && costs.unit[tier]); if (total == null) return null;
+    if (c.kind === 'new' && addedBefore === 0) {
+      const st = stationPrice((costs.emsCount || 0) + (newBefore || 0) + 1, num(costs.station)); if (st == null) return null; total += st;
+    }
+    const before = (c.units || 0) + addedBefore, have = Math.max(c.level || 0, before - 1), need = before;   // after adding: before+1 units → level before
+    for (let L = have + 1; L <= need; L++) { const p = num((costs.levels || [])[L - 1]); if (p == null) return null; total += p; }
+    return total;
+  }
+  // Cost of a whole plan, in order (removals cost nothing). Returns {total, unknown}
+  function planCost(changes, cands, costs) {
+    const byId = new Map(cands.map(c => [String(c.id), c])), added = {};
+    let total = 0, unknown = 0, opened = 0;
+    (changes || []).forEach(ch => {
+      const c = byId.get(String(ch.station)); if (!c || !(ch.count > 0)) return;
+      for (let i = 0; i < ch.count; i++) {
+        const m = marginalCost(c, added[c.id] || 0, ch.tier, costs, opened);
+        if (c.kind === 'new' && !added[c.id]) opened++;
+        if (m == null) unknown++; else total += m;
+        added[c.id] = (added[c.id] || 0) + 1;
+      }
+    });
+    return { total, unknown };
+  }
+
+  function suggest(jobs, fleet, tm, opt, candidates, tiers, costs) {
     const baseScore = score(simulate(jobs, fleet, tm, opt));
     const out = [];
     const added = {}; fleet.forEach(u => { if (u.added) added[u.station] = (added[u.station] || 0) + 1; });
+    const opened = Object.keys(added).filter(k => String(k).startsWith('n')).length;
     candidates.forEach(b => tiers.forEach(tier => {
       if (b.room != null && (added[b.bid] || 0) >= b.room) return;
       const f = fleet.concat([{ id: 'try', name: '', tier, station: b.bid, lat: b.latitude, lon: b.longitude, added: true }]);
-      out.push({ station: b.id, caption: b.caption, kind: b.kind, tier, gain: baseScore - score(simulate(jobs, f, tm, opt)) });
+      const gain = baseScore - score(simulate(jobs, f, tm, opt));
+      const cost = marginalCost(b, added[b.bid] || 0, tier, costs, opened);
+      out.push({ station: b.id, caption: b.caption, kind: b.kind, tier, gain, cost, value: cost ? gain / (cost / 10000) : null });
     }));
     return out.sort((a, b) => b.gain - a.gain);
   }
@@ -196,18 +236,22 @@
     const hasAmbExt = b => (b.extensions || []).some(e => /ambulance/i.test(e.caption) && e.enabled !== false);
     const ems = buildings.filter(b => b.building_type === 3 || (b.building_type === 0 && hasAmbExt(b)));
     const out = ems.map(b => ({ id: b.id, bid: b.id, kind: 'existing', caption: b.caption, latitude: b.latitude, longitude: b.longitude,
-      full: (n[b.id] || 0) >= (b.level || 0) + 1, units: n[b.id] || 0, room: Math.max(0, CAP - (n[b.id] || 0)) }));
+      full: (n[b.id] || 0) >= (b.level || 0) + 1, units: n[b.id] || 0, level: b.level || 0, room: Math.max(0, CAP - (n[b.id] || 0)) }));
     buildings.filter(b => b.building_type === 0 && !hasAmbExt(b)).forEach(b => {
       if (ems.some(e => miles(e.latitude, e.longitude, b.latitude, b.longitude) < 3)) return;
-      out.push({ id: 'n' + b.id, bid: 'n' + b.id, kind: 'new', units: 0, room: CAP, caption: 'New EMS station near ' + b.caption.replace(/ Fire Rescue Station/, ' Station'), latitude: b.latitude, longitude: b.longitude });
+      out.push({ id: 'n' + b.id, bid: 'n' + b.id, kind: 'new', units: 0, level: 0, room: CAP, caption: 'New EMS station near ' + b.caption.replace(/ Fire Rescue Station/, ' Station'), latitude: b.latitude, longitude: b.longitude });
     });
     return out.sort((a, b) => (a.kind > b.kind ? 1 : a.kind < b.kind ? -1 : 0) || a.caption.localeCompare(b.caption, undefined, { numeric: true }));
   }
   // Greedy plan: add the single best unit, then the best next one, and so on
-  function greedy(jobs, fleet, tm, opt, cands, tiers, steps) {
+  // Greedy plan: add the single best unit, then the best next one, and so on.
+  // mode 'gain' = biggest cut in waits; 'value' = biggest cut per 10,000 spent (options with unknown cost skipped)
+  function greedy(jobs, fleet, tm, opt, cands, tiers, steps, costs, mode) {
     let f = fleet.slice(); const picks = [];
     for (let i = 0; i < steps; i++) {
-      const s = suggest(jobs, f, tm, opt, cands, tiers)[0]; if (!s || s.gain <= 0.05) break;
+      let list = suggest(jobs, f, tm, opt, cands, tiers, costs).filter(x => x.gain > 0.05);
+      if (mode === 'value') list = list.filter(x => x.value != null).sort((a, b) => b.value - a.value);
+      const s = list[0]; if (!s) break;
       const b = cands.find(x => x.id === s.station);
       f = f.concat([{ id: 'g' + i, name: '', tier: s.tier, station: b.bid, lat: b.latitude, lon: b.longitude, added: true }]);
       picks.push(s);
@@ -251,5 +295,5 @@
     return { ALS: f('ALS'), BLS: f('BLS') };
   }
 
-  root.GCDES_SIM = { miles, fitTravel, travelSec, buildJobs, baseFleet, applyChanges, simulate, summarize, suggest, measuredRest, score, candidates, greedy, modelCheck };
+  root.GCDES_SIM = { miles, fitTravel, travelSec, buildJobs, baseFleet, applyChanges, simulate, summarize, suggest, measuredRest, score, candidates, greedy, modelCheck, marginalCost, planCost, stationPrice };
 })(typeof window !== 'undefined' ? window : globalThis);

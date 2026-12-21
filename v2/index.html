@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- gcdes-v2.2.1 -->
+<!-- gcdes-v2.3 -->
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -9,7 +9,7 @@
 </head>
 <body>
   <aside id="nav">
-    <div class="brand">GCDES <span>v2.2.1</span></div>
+    <div class="brand">GCDES <span>v2.3</span></div>
     <button data-view="summary" class="active">Summary</button>
     <button data-view="map">Map</button>
     <button data-view="ems">EMS</button>
@@ -97,11 +97,26 @@
         <label>BLS <input id="wRestBLS" type="number" min="5" max="180" style="width:60px"> min</label>
         <span id="wRestNote" class="muted small"></span>
       </div>
+      <div class="filters small">
+        <b>Prices</b>
+        <label>ALS <input id="cALS" type="number" class="cost"></label>
+        <label>BLS <input id="cBLS" type="number" class="cost"></label>
+        <label>Fly-Car <input id="cFLY" type="number" class="cost"></label>
+        <label title="Price up to your 24th EMS station; after that it rises as base + 2 × base × log2(N − 23)">New EMS station (base) <input id="cStation" type="number" class="cost"></label>
+        <span>Upgrade to level</span>
+        <label>1 <input id="cL1" type="number" class="cost"></label>
+        <label>2 <input id="cL2" type="number" class="cost"></label>
+        <label>3 <input id="cL3" type="number" class="cost"></label>
+        <label>4 <input id="cL4" type="number" class="cost"></label>
+        <label>5 <input id="cL5" type="number" class="cost"></label>
+        <span class="muted">Leave blank if unknown.</span>
+      </div>
       <div class="wgrid">
         <div class="panel">
           <h2 style="margin-top:0">Changes to try</h2>
           <div id="wFleet" class="muted small"></div>
           <table id="wChanges" class="grid"></table>
+          <div id="wCost" class="small" style="margin-top:6px"></div>
           <div class="addrow">
             <select id="wSign"><option value="1">Add</option><option value="-1">Remove</option></select>
             <input id="wCount" type="number" min="1" max="10" value="1" style="width:50px">
@@ -111,6 +126,7 @@
           </div>
           <div class="addrow">
             <button id="wSuggest" class="btn primary">Suggest the next 5 units</button>
+            <select id="wMode"><option value="gain">biggest improvement</option><option value="value">best value per 10,000</option></select>
             <label class="small"><input type="checkbox" id="wSugALS" checked> ALS</label>
             <label class="small"><input type="checkbox" id="wSugBLS" checked> BLS</label>
             <label class="small"><input type="checkbox" id="wSugFLY" checked> Fly-Car</label>

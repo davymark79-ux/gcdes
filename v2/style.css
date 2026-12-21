@@ -65,3 +65,4 @@ table.grid td.wrap { white-space: normal; min-width: 160px; max-width: 280px; }
 td.better { color: #1f7a45; font-weight: 600; } td.worse { color: var(--red); font-weight: 600; }
 tr.sec td { background: #eef1f5; font-weight: 600; font-size: 12px; color: #3b4554; }
 input[type=number] { padding: 4px 6px; border: 1px solid var(--line); border-radius: 5px; font: inherit; }
+input.cost { width: 82px; }

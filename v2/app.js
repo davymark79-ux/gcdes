@@ -323,6 +323,18 @@
   let W = null;          // cached model inputs, rebuilt when data changes
   let plan = [];         // [{sign, count, tier, station}]
   dbGet('plan').then(p => { plan = p || []; });
+  // Prices Christopher gave (2026-12-21). Unit prices are fixed; station and level prices rise as you build.
+  const DEFAULT_COSTS = { unit: { ALS: 5000, BLS: 5000, FLY: 4000 }, station: 100000, levels: [10000, null, null, null, null] };   // vehicle market, 2026-12-21
+  let costs = JSON.parse(JSON.stringify(DEFAULT_COSTS));
+  dbGet('costs').then(c => { if (c) { costs = c; if (costs.unit.FLY == null) costs.unit.FLY = 4000; if (costs.station == null) costs.station = 100000; } fillCosts(); });
+  const COST_FIELDS = [['cALS', c => c.unit.ALS, (c, v) => c.unit.ALS = v], ['cBLS', c => c.unit.BLS, (c, v) => c.unit.BLS = v],
+    ['cFLY', c => c.unit.FLY, (c, v) => c.unit.FLY = v], ['cStation', c => c.station, (c, v) => c.station = v]]
+    .concat([1, 2, 3, 4, 5].map(L => ['cL' + L, c => c.levels[L - 1], (c, v) => c.levels[L - 1] = v]));
+  function fillCosts() { COST_FIELDS.forEach(([id, get]) => { const v = get(costs); $('#' + id).value = v == null ? '' : v; }); }
+  COST_FIELDS.forEach(([id, , set]) => $('#' + id).addEventListener('change', e => {
+    set(costs, e.target.value === '' ? null : +e.target.value); dbSet('costs', costs); renderWhatIf();
+  }));
+  const money = v => v == null ? '?' : v.toLocaleString();
 
   function whatIfModel() {
     if (W) return W;
@@ -356,14 +368,30 @@
     $('#wFleet').textContent = `Ambulances the response buttons can send today: ${cnt('ALS')} ALS · ${cnt('BLS')} BLS · ${cnt('FLY')} Fly-Car (crewed, custom type set, in service).`;
 
     const bById = A.bById;
-    table($('#wChanges'), ['Change', 'Unit', 'Station', ''], plan.map((ch, i) => {
+    const addedAt = {}; let openedSoFar = 0;
+    costs.emsCount = (S.buildings || []).filter(b => b.building_type === 3).length;
+    table($('#wChanges'), ['Change', 'Unit', 'Station', 'Cost', ''], plan.map((ch, i) => {
       const c = m.cands.find(x => String(x.id) === String(ch.station));
       const placed = plan.slice(0, i + 1).filter(x => String(x.station) === String(ch.station) && x.count > 0).reduce((a, x) => a + x.count, 0);
       const note = !c ? ' <span class="muted small">no longer a valid site</span>' : ch.count > 0 && placed > c.room ? ' <span class="small" style="color:var(--red)">over 6 units</span>' : ch.count > 0 && c.kind === 'new' ? ' <span class="muted small">build new</span>' : ch.count > 0 && c.full ? ' <span class="muted small">needs a level upgrade</span>' : '';
-      return `<tr><td class="n">${ch.count > 0 ? '+' : '−'}${Math.abs(ch.count)}</td><td>${TIER_NAME[ch.tier]}</td><td>${esc(c ? c.caption : ch.station)}${note}</td><td><button class="btn x" data-del="${i}" title="Remove">×</button></td></tr>`;
+      let rowCost = 0, rowUnknown = false;
+      if (c && ch.count > 0) for (let k = 0; k < ch.count; k++) {
+        const m = SIM.marginalCost(c, addedAt[c.id] || 0, ch.tier, costs, openedSoFar);
+        if (c.kind === 'new' && !addedAt[c.id]) openedSoFar++;
+        addedAt[c.id] = (addedAt[c.id] || 0) + 1;
+        if (m == null) rowUnknown = true; else rowCost += m;
+      }
+      const costCell = ch.count > 0 && !rowUnknown ? money(rowCost) : '';
+      return `<tr><td class="n">${ch.count > 0 ? '+' : '−'}${Math.abs(ch.count)}</td><td>${TIER_NAME[ch.tier]}</td><td class="wrap">${esc(c ? c.caption : ch.station)}${note}</td><td class="n">${costCell}</td><td><button class="btn x" data-del="${i}" title="Remove">×</button></td></tr>`;
     }));
     $('#wChanges').querySelectorAll('[data-del]').forEach(b => b.addEventListener('click', () => { plan.splice(+b.dataset.del, 1); savePlan(); }));
 
+    costs.emsCount = (S.buildings || []).filter(b => b.building_type === 3).length;
+    const pc = SIM.planCost(plan, m.cands, costs);
+    const adds = plan.filter(ch => ch.count > 0).length;
+    $('#wCost').innerHTML = !adds ? '' : pc.unknown
+      ? `<span class="muted">Plan cost hidden: ${pc.unknown} unit${pc.unknown > 1 ? 's need' : ' needs'} a station or upgrade price we don't know yet.</span>`
+      : `<b>Plan cost: ${money(pc.total)}</b>`;
     const sp = sel.value, jobs = whatIfJobs(sp);
     const opt = { restALS: +rA.value || 44, restBLS: +rB.value || 23 };
     const fleet2 = SIM.applyChanges(m.fleet, plan, m.cands);
@@ -422,10 +450,11 @@
       const opt = { restALS: +$('#wRestALS').value || 44, restBLS: +$('#wRestBLS').value || 23 };
       const tiers = ['ALS', 'BLS', 'FLY'].filter(t => $('#wSug' + t).checked);
       const sites = m.cands.filter(c => c.kind === 'existing' || $('#wSugNew').checked);
-      const picks = SIM.greedy(jobs, SIM.applyChanges(m.fleet, plan, m.cands), m.tm, opt, sites, tiers, 5);
+      const mode = $('#wMode').value;
+      const picks = SIM.greedy(jobs, SIM.applyChanges(m.fleet, plan, m.cands), m.tm, opt, sites, tiers, 5, costs, mode);
       picks.forEach(p => plan.push({ count: 1, tier: p.tier, station: p.station }));
       $('#wSugNote').textContent = picks.length
-        ? 'Added one at a time: each pick is the single unit, anywhere, that most cuts patient waits given the picks before it. Sites close together score almost the same, so read each pick as "this area". Adding past a station’s bays means a level upgrade; no station goes over 6 units.'
+        ? (mode === 'value' ? 'Ranked by improvement per 10,000 spent. Options needing an upgrade price we don\u2019t know yet (past level 1) were left out. ' : '') + 'Added one at a time: each pick is the single unit, anywhere, that most cuts patient waits given the picks before it. Sites close together score almost the same, so read each pick as "this area". Adding past a station’s bays means a level upgrade; no station goes over 6 units.'
         : 'No single added unit made a meaningful difference.';
       btn.disabled = false; btn.textContent = 'Suggest the next 5 units';
       savePlan();
