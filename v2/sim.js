@@ -187,7 +187,8 @@
   function marginalCost(c, addedBefore, tier, costs, newBefore) {
     if (!costs) return null;
     let total = num(costs.unit && costs.unit[tier]); if (total == null) return null;
-    if (c.kind === 'new' && addedBefore === 0) {
+    if (c.kind === 'new' && addedBefore === 0) {   // first vehicle comes free with a new station
+      total = 0;
       const st = stationPrice((costs.emsCount || 0) + (newBefore || 0) + 1, num(costs.station)); if (st == null) return null; total += st;
     }
     const before = (c.units || 0) + addedBefore, have = Math.max(c.level || 0, before - 1), need = before;   // after adding: before+1 units → level before
