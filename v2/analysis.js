@@ -86,6 +86,8 @@
 
   function analyzeCalls(rec, ctx) {
     const guard = guardMissionIds(ctx.missions);
+    // Mountain rescue missions only accept ALS (or a helicopter) for patients, whatever the code
+    const mountain = new Set((ctx.missions || []).filter(m => (m.mission_categories || []).includes('mountain') || (m.prerequisites || {}).main_building === 28).map(m => String(m.id)));
     return rec.calls.map(c => {
       const clean = cleanReading(c);
       const units = new Map();
@@ -105,7 +107,9 @@
         state: clean ? Object.fromEntries(Object.entries(clean.buttons).map(([k, b]) => [k, b.state])) : null,
         nearby: (c.snapshots.find(s => (s.nearby || []).length) || {}).nearby || [],
         units: [...units.values()], mutualAid: mutual,
-        patients, als: patients.filter(p => p.tier === 'ALS').length, bls: patients.filter(p => p.tier === 'BLS').length,
+        patients, mountain: mountain.has(String(c.missionType)),
+        als: mountain.has(String(c.missionType)) ? patients.length : patients.filter(p => p.tier === 'ALS').length,
+        bls: mountain.has(String(c.missionType)) ? 0 : patients.filter(p => p.tier === 'BLS').length,
         missing: lastMissing ? lastMissing.missing : ''
       };
     });
@@ -198,11 +202,82 @@
       shortStaffed: vehicles.filter(v => v.max_personnel_override && (v.assigned_personnel_count || 0) < v.max_personnel_override)
         .map(v => ({ unit: name(v), station: station(v), group: vehicleGroup(v), have: v.assigned_personnel_count || 0, need: v.max_personnel_override })),
       extensionsOff: buildings.flatMap(b => (b.extensions || []).filter(e => !e.enabled).map(e => ({ station: b.caption, extension: e.caption }))),
+      missingCustomType: vehicles.filter(v => ([5, 27, 50].includes(v.vehicle_type)) && !['ALS', 'BLS'].includes(v.vehicle_type_caption))
+        .map(v => ({ unit: name(v), station: station(v), group: vehicleGroup(v) })),
       buildingsOff: buildings.filter(b => b.enabled === false).map(b => ({ station: b.caption, type: BUILDING_TYPES[b.building_type] || b.building_type }))
     };
   }
 
+  // ---------- EMS availability ----------
+  // Tier of an EMS unit. BLS + Fly-Car together can take an ALS patient.
+  // Christopher's response buttons pick ambulances by his custom vehicle types ("ALS" / "BLS"),
+  // so an ambulance without its custom type is never sent by the buttons.
+  function emsTier(v) {
+    if (!v) return null;
+    const t = v.vehicle_type, cap = v.vehicle_type_caption || '';
+    if (t === 5) return cap === 'ALS' ? 'ALS' : null;
+    if (t === 28) return 'ALS';                       // CCTU (109) left out: interfacility only
+    if (t === 27) return cap === 'BLS' ? 'BLS' : null;
+    if (t === 50) return cap === 'BLS' ? 'BLS' : cap === 'ALS' ? 'ALS' : null;
+    if (t === 15) return 'FLY';
+    return null;
+  }
+
+  // Free EMS units at every recorder poll (status 1 or 2 = available).
+  function emsTimeline(rec, vehicles) {
+    // A unit without a full crew can't respond, even if the game lists it as available
+    const crewed = v => !(v.max_personnel_override && (v.assigned_personnel_count || 0) < v.max_personnel_override);
+    const excluded = vehicles.filter(v => emsTier(v) && !crewed(v)).map(v => v.caption);
+    const vById = new Map(vehicles.filter(crewed).map(v => [v.id, v]));
+    const fleet = { ALS: 0, BLS: 0, FLY: 0 };
+    vById.forEach(v => { const k = emsTier(v); if (k) fleet[k]++; });
+    const windows = coverageWindows(rec.polls);
+    const state = new Map();
+    const log = rec.statusLog; let i = 0;
+    const points = [];
+    rec.polls.map(P).forEach(t => {
+      while (i < log.length && P(log[i][0]) <= t + 1000) { state.set(log[i][1], log[i][2]); i++; }
+      const free = { ALS: 0, BLS: 0, FLY: 0 };
+      state.forEach((fms, id) => { const k = emsTier(vById.get(id)); if (k && FREE.has(fms)) free[k]++; });
+      points.push({ t, ALS: free.ALS, BLS: free.BLS, FLY: free.FLY, capable: free.ALS + Math.min(free.BLS, free.FLY) });
+    });
+    // stretches with no ALS-capable response (or no BLS-capable: BLS or ALS)
+    const stretches = (test) => {
+      const out = []; let s = null, prev = null;
+      points.forEach(p => {
+        const inWin = windows.some(([a, b]) => p.t >= a && p.t <= b);
+        const contiguous = prev && (p.t - prev.t) <= 180000;
+        if (test(p) && inWin) { if (s == null || !contiguous) { if (s != null) out.push([s, prev.t]); s = p.t; } }
+        else if (s != null) { out.push([s, prev.t]); s = null; }
+        prev = p;
+      });
+      if (s != null) out.push([s, prev.t]);
+      return out;
+    };
+    return {
+      fleet, windows, points, excluded,
+      noALS: stretches(p => p.capable === 0),
+      noBLS: stretches(p => p.BLS + p.ALS === 0)
+    };
+  }
+
+  // Calls big enough to drain the county
+  function majorIncidents(calls, timeline, minUnits = 20, minPatients = 10) {
+    return calls.filter(c => c.units.length >= minUnits || c.patients.length >= minPatients).map(c => {
+      const start = P(c.created), end = start + 3 * 3600000;
+      const overlap = list => list.reduce((s, [a, b]) => s + Math.max(0, Math.min(b, end) - Math.max(a, start)), 0) / 60000;
+      const pts = timeline.points.filter(p => p.t >= start && p.t <= end);
+      return {
+        id: c.id, title: c.title, address: c.address, created: c.created, units: c.units.length,
+        patients: c.patients.length, als: c.als, bls: c.bls,
+        noAlsMin: overlap(timeline.noALS), noBlsMin: overlap(timeline.noBLS),
+        lowestCapable: pts.length ? Math.min(...pts.map(p => p.capable)) : null
+      };
+    });
+  }
+
   root.GCDES = {
+    emsTier, emsTimeline, majorIncidents,
     OWN_ACCOUNT, VEHICLE_TYPES, BUILDING_TYPES, vehicleGroup, mergeRecordings, speedAt, cleanReading,
     analyzeCalls, firstDueStats, statusAnalysis, groupStats, fleetCounts, readiness, coverageWindows, median, pct
   };

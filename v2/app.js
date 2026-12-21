@@ -105,7 +105,7 @@
   }
 
   // ---------- views ----------
-  function renderAll() { renderStatus(); renderSummary(); renderCalls(); renderUnits(); renderReadiness(); renderData(); if (map) renderMap(); }
+  function renderAll() { renderStatus(); renderSummary(); renderEMS(); renderCalls(); renderUnits(); renderReadiness(); renderData(); if (map) renderMap(); }
 
   function renderStatus() {
     const n = k => S[k] ? (S[k].length || 0) : 0;
@@ -143,6 +143,89 @@
       G.groupStats(A.status.responses, A.vById, 'minutes').map(r => `<tr><td>${esc(r.group)}</td><td class="n">${r.n}</td><td class="n">${mins(r.median)}</td><td class="n">${mins(r.p90)}</td><td class="n">${mins(r.max)}</td></tr>`));
   }
 
+  // ---------- EMS availability ----------
+  const SERIES = [   // fixed order; validated default palette slots 1-3
+    { key: 'capable', name: 'ALS-capable', color: '#257de0' },
+    { key: 'BLS', name: 'BLS free', color: '#f47230' },
+    { key: 'FLY', name: 'Fly-Cars free', color: '#00b894' }
+  ];
+  const tfmt = t => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const dfmt = t => new Date(t).toLocaleDateString([], { month: 'short', day: 'numeric' });
+
+  function renderEMS() {
+    const charts = $('#emsCharts'); charts.innerHTML = '';
+    if (!S.vehicles || !A.rec.polls.length) { charts.innerHTML = '<p class="muted">Load vehicles and a v0.4+ recorder export on the Data page.</p>'; $('#emsTiles').innerHTML = ''; table($('#emsMajor'), ['Call'], []); return; }
+    const tl = G.emsTimeline(A.rec, S.vehicles);
+    $('#emsExcluded').textContent = tl.excluded.length ? ` (${tl.excluded.join(', ')})` : '';
+    const sum = l => Math.round(l.reduce((x, [a, b]) => x + (b - a), 0) / 60000);
+    const inWin = tl.points.filter(p => tl.windows.some(([a, b]) => p.t >= a && p.t <= b));
+    const minCap = inWin.length ? Math.min(...inWin.map(p => p.capable)) : '—';
+    const tight = inWin.filter(p => p.capable <= 2).length;
+    $('#emsTiles').innerHTML = [
+      ['ALS ambulances (crewed)', tl.fleet.ALS], ['BLS ambulances', tl.fleet.BLS], ['Fly-Cars', tl.fleet.FLY],
+      ['Lowest ALS-capable free', minCap, minCap !== '—' && minCap <= 2], ['Minutes with 2 or fewer ALS-capable', tight, tight > 0], ['Minutes with none', sum(tl.noALS), sum(tl.noALS) > 0]
+    ].map(([l, v, w]) => `<div class="tile ${w ? 'warn' : ''}"><div class="v">${v}</div><div class="l">${l}</div></div>`).join('');
+
+    const majors = G.majorIncidents(A.calls, tl);
+    tl.windows.filter(([a, b]) => b - a > 10 * 60000).forEach(([a, b]) => charts.appendChild(emsChart(tl, a, b, majors)));
+
+    table($('#emsMajor'), ['When', 'Call', 'Address', 'Units', 'Patients (ALS/BLS)', 'Lowest ALS-capable', 'Min with none'],
+      majors.slice().reverse().map(m => `<tr><td>${dfmt(m.created)} ${tfmt(m.created)}</td><td>${esc(m.title)}</td><td class="wrap">${esc(m.address)}</td><td class="n">${m.units}</td>
+        <td class="n">${m.patients ? m.als + ' / ' + m.bls : ''}</td><td class="n">${m.lowestCapable == null ? '<span class="muted">not recorded</span>' : m.lowestCapable}</td><td class="n">${Math.round(m.noAlsMin) || ''}</td></tr>`));
+  }
+
+  function emsChart(tl, t0, t1, majors) {
+    const W = 1200, H = 260, m = { l: 34, r: 92, t: 18, b: 26 };
+    const pts = tl.points.filter(p => p.t >= t0 && p.t <= t1);
+    const ymax = Math.max(4, ...pts.map(p => Math.max(p.capable, p.BLS, p.FLY))) + 1;
+    const x = t => m.l + (t - t0) / (t1 - t0) * (W - m.l - m.r);
+    const y = v => m.t + (1 - v / ymax) * (H - m.t - m.b);
+    const NS = 'http://www.w3.org/2000/svg';
+    let g = '';
+    // recessive grid + y labels
+    const step = ymax > 20 ? 5 : ymax > 10 ? 2 : 1;
+    for (let v = 0; v <= ymax; v += step) g += `<line x1="${m.l}" x2="${W - m.r}" y1="${y(v)}" y2="${y(v)}" stroke="#eceff3"/><text x="${m.l - 6}" y="${y(v) + 4}" text-anchor="end" font-size="11" fill="#6b7686">${v}</text>`;
+    // x labels every 15 min
+    const q = 15 * 60000;
+    for (let t = Math.ceil(t0 / q) * q; t <= t1; t += q) g += `<text x="${x(t)}" y="${H - 6}" text-anchor="middle" font-size="11" fill="#6b7686">${tfmt(t)}</text>`;
+    // stretches with nothing ALS-capable
+    tl.noALS.forEach(([a, b]) => { if (b < t0 || a > t1) return; const xa = x(Math.max(a, t0)), xb = x(Math.min(b, t1) + 60000);
+      g += `<rect x="${xa}" y="${m.t}" width="${Math.max(2, xb - xa)}" height="${H - m.t - m.b}" fill="#c0392b" opacity=".10"/>`; });
+    // major incidents
+    majors.forEach(mj => { const t = new Date(mj.created).getTime(); if (t < t0 || t > t1) return;
+      g += `<line x1="${x(t)}" x2="${x(t)}" y1="${m.t}" y2="${H - m.b}" stroke="#20262f" stroke-dasharray="3 3"/><text x="${x(t) + 4}" y="${m.t + 10}" font-size="11" fill="#20262f">${esc(mj.title)} (${mj.units} units${mj.patients ? ', ' + mj.patients + ' pts' : ''})</text>`; });
+    // lines (break across gaps > 3 min)
+    SERIES.forEach(sr => {
+      let d = '', prev = null;
+      pts.forEach(p => { d += (prev && p.t - prev.t <= 180000 ? 'L' : 'M') + x(p.t).toFixed(1) + ' ' + y(p[sr.key]).toFixed(1); prev = p; });
+      g += `<path d="${d}" fill="none" stroke="${sr.color}" stroke-width="2" stroke-linejoin="round"/>`;
+    });
+    // end labels, nudged apart so they never overlap
+    const last = pts[pts.length - 1];
+    if (last) {
+      const labs = SERIES.map(sr => ({ sr, y: y(last[sr.key]) + 4 })).sort((a, b) => a.y - b.y);
+      for (let i = 1; i < labs.length; i++) if (labs[i].y - labs[i - 1].y < 13) labs[i].y = labs[i - 1].y + 13;
+      labs.forEach(l => g += `<text x="${W - m.r + 6}" y="${l.y}" font-size="11" fill="#1d2430">${l.sr.name} ${last[l.sr.key]}</text>`);
+    }
+    g += `<line class="xh" x1="0" x2="0" y1="${m.t}" y2="${H - m.b}" stroke="#20262f" stroke-width="1" visibility="hidden"/>`;
+    const box = document.createElement('div'); box.className = 'chart';
+    box.innerHTML = `<h3>${dfmt(t0)}, ${tfmt(t0)} – ${tfmt(t1)}</h3><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${g}</svg>
+      <div class="key">${SERIES.map(s => `<span><i style="background:${s.color}"></i>${s.name}</span>`).join('')}<span><i style="background:#c0392b;opacity:.3;height:10px"></i>No ALS-capable unit</span></div><div class="tip"></div>`;
+    const svg = box.querySelector('svg'), tip = box.querySelector('.tip'), xh = box.querySelector('.xh');
+    svg.addEventListener('mousemove', e => {
+      const r = svg.getBoundingClientRect(); const vx = (e.clientX - r.left) / r.width * W;
+      const t = t0 + (vx - m.l) / (W - m.l - m.r) * (t1 - t0);
+      let best = null; pts.forEach(p => { if (!best || Math.abs(p.t - t) < Math.abs(best.t - t)) best = p; });
+      if (!best) return;
+      xh.setAttribute('x1', x(best.t)); xh.setAttribute('x2', x(best.t)); xh.setAttribute('visibility', 'visible');
+      tip.innerHTML = `<b>${tfmt(best.t)}</b><br>ALS-capable: ${best.capable}<br>ALS ambulances: ${best.ALS}<br>BLS: ${best.BLS}<br>Fly-Cars: ${best.FLY}`;
+      tip.style.display = 'block';
+      const px = (x(best.t) / W) * r.width + 16; tip.style.left = (px > r.width - 160 ? px - 190 : px) + 'px'; tip.style.top = '40px';
+    });
+    svg.addEventListener('mouseleave', () => { tip.style.display = 'none'; xh.setAttribute('visibility', 'hidden'); });
+    return box;
+  }
+
   function renderCalls() {
     const q = $('#cSearch').value.toLowerCase();
     const rows = A.calls.filter(c => !q || (c.title + ' ' + c.address).toLowerCase().includes(q)).slice().reverse();
@@ -169,11 +252,12 @@
   }
 
   function renderReadiness() {
-    if (!S.vehicles || !S.buildings) { ['#rOOS', '#rStaff', '#rExt', '#rBld'].forEach(s => table($(s), ['Load vehicles and buildings on the Data page'], [])); return; }
+    if (!S.vehicles || !S.buildings) { ['#rOOS', '#rStaff', '#rExt', '#rBld', '#rType'].forEach(s => table($(s), ['Load vehicles and buildings on the Data page'], [])); return; }
     const r = G.readiness(S.buildings, S.vehicles);
     table($('#rOOS'), ['Unit', 'Type', 'Station'], r.outOfService.map(x => `<tr><td>${esc(x.unit)}</td><td>${esc(x.group)}</td><td>${esc(x.station)}</td></tr>`));
     table($('#rStaff'), ['Unit', 'Type', 'Crew', 'Station'], r.shortStaffed.map(x => `<tr><td>${esc(x.unit)}</td><td>${esc(x.group)}</td><td class="n" style="color:var(--red)">${x.have} / ${x.need}</td><td>${esc(x.station)}</td></tr>`));
     table($('#rExt'), ['Station', 'Extension'], r.extensionsOff.map(x => `<tr><td>${esc(x.station)}</td><td>${esc(x.extension)}</td></tr>`));
+    table($('#rType'), ['Unit', 'Type', 'Station'], r.missingCustomType.map(x => `<tr><td>${esc(x.unit)}</td><td>${esc(x.group)}</td><td>${esc(x.station)}</td></tr>`));
     table($('#rBld'), ['Building', 'Type'], r.buildingsOff.map(x => `<tr><td>${esc(x.station)}</td><td>${esc(x.type)}</td></tr>`));
   }
 
