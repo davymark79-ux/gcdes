@@ -329,7 +329,7 @@
     const V = S.vehicles || [], B = S.buildings || [];
     const tm = SIM.fitTravel(A.rec, V, B);
     const rest = SIM.measuredRest(A.rec, V);
-    W = { tm, rest, fleet: SIM.baseFleet(V, B), cands: SIM.candidates(B), jobsBy: {} };
+    W = { tm, rest, fleet: SIM.baseFleet(V, B), cands: SIM.candidates(B, V), jobsBy: {} };
     return W;
   }
   function whatIfJobs(sp) {
@@ -350,20 +350,23 @@
     if (!rB.value) rB.value = m.rest.BLS || 23;
     $('#wRestNote').textContent = `Measured from your status log: ALS ${m.rest.ALS ?? '—'} min (${m.rest.ALSn} runs), BLS ${m.rest.BLS ?? '—'} min (${m.rest.BLSn} runs)`;
     if (!$('#wStation').options.length)
-      $('#wStation').innerHTML = m.cands.map(c => `<option value="${c.id}">${esc(c.caption)}${c.needsExt ? ' (needs Ambulance Ext.)' : ''}</option>`).join('');
+      $('#wStation').innerHTML = `<optgroup label="Existing EMS stations">` + m.cands.filter(c => c.kind === 'existing').map(c => `<option value="${c.id}">${esc(c.caption)} (${c.units} of 6${c.room === 0 ? ', no room' : c.full ? ', needs upgrade' : ''})</option>`).join('') +
+        `</optgroup><optgroup label="New EMS station sites">` + m.cands.filter(c => c.kind === 'new').map(c => `<option value="${c.id}">${esc(c.caption)}</option>`).join('') + '</optgroup>';
     const cnt = t => m.fleet.filter(u => u.tier === t).length;
     $('#wFleet').textContent = `Ambulances the response buttons can send today: ${cnt('ALS')} ALS · ${cnt('BLS')} BLS · ${cnt('FLY')} Fly-Car (crewed, custom type set, in service).`;
 
     const bById = A.bById;
     table($('#wChanges'), ['Change', 'Unit', 'Station', ''], plan.map((ch, i) => {
-      const b = bById.get(+ch.station), c = m.cands.find(x => x.id === +ch.station);
-      return `<tr><td class="n">${ch.count > 0 ? '+' : '−'}${Math.abs(ch.count)}</td><td>${TIER_NAME[ch.tier]}</td><td>${esc(b ? b.caption : ch.station)}${c && c.needsExt && ch.count > 0 ? ' <span class="muted small">needs Ambulance Ext.</span>' : ''}</td><td><button class="btn x" data-del="${i}" title="Remove">×</button></td></tr>`;
+      const c = m.cands.find(x => String(x.id) === String(ch.station));
+      const placed = plan.slice(0, i + 1).filter(x => String(x.station) === String(ch.station) && x.count > 0).reduce((a, x) => a + x.count, 0);
+      const note = !c ? ' <span class="muted small">no longer a valid site</span>' : ch.count > 0 && placed > c.room ? ' <span class="small" style="color:var(--red)">over 6 units</span>' : ch.count > 0 && c.kind === 'new' ? ' <span class="muted small">build new</span>' : ch.count > 0 && c.full ? ' <span class="muted small">needs a level upgrade</span>' : '';
+      return `<tr><td class="n">${ch.count > 0 ? '+' : '−'}${Math.abs(ch.count)}</td><td>${TIER_NAME[ch.tier]}</td><td>${esc(c ? c.caption : ch.station)}${note}</td><td><button class="btn x" data-del="${i}" title="Remove">×</button></td></tr>`;
     }));
     $('#wChanges').querySelectorAll('[data-del]').forEach(b => b.addEventListener('click', () => { plan.splice(+b.dataset.del, 1); savePlan(); }));
 
     const sp = sel.value, jobs = whatIfJobs(sp);
     const opt = { restALS: +rA.value || 44, restBLS: +rB.value || 23 };
-    const fleet2 = SIM.applyChanges(m.fleet, plan, S.buildings);
+    const fleet2 = SIM.applyChanges(m.fleet, plan, m.cands);
     const simA = SIM.simulate(jobs, m.fleet, m.tm, opt), simB = SIM.simulate(jobs, fleet2, m.tm, opt);
     const a = SIM.summarize(simA, jobs), b = SIM.summarize(simB, jobs);
 
@@ -407,7 +410,7 @@
   function savePlan() { dbSet('plan', plan); renderWhatIf(); }
 
   $('#wAdd').addEventListener('click', () => {
-    plan.push({ count: (+$('#wSign').value) * Math.max(1, +$('#wCount').value || 1), tier: $('#wTier').value, station: +$('#wStation').value });
+    plan.push({ count: (+$('#wSign').value) * Math.max(1, +$('#wCount').value || 1), tier: $('#wTier').value, station: $('#wStation').value });
     savePlan();
   });
   $('#wClear').addEventListener('click', () => { plan = []; savePlan(); });
@@ -418,10 +421,11 @@
       const m = whatIfModel(), jobs = whatIfJobs($('#wSpeed').value);
       const opt = { restALS: +$('#wRestALS').value || 44, restBLS: +$('#wRestBLS').value || 23 };
       const tiers = ['ALS', 'BLS', 'FLY'].filter(t => $('#wSug' + t).checked);
-      const picks = SIM.greedy(jobs, SIM.applyChanges(m.fleet, plan, S.buildings), m.tm, opt, m.cands, tiers, 5);
+      const sites = m.cands.filter(c => c.kind === 'existing' || $('#wSugNew').checked);
+      const picks = SIM.greedy(jobs, SIM.applyChanges(m.fleet, plan, m.cands), m.tm, opt, sites, tiers, 5);
       picks.forEach(p => plan.push({ count: 1, tier: p.tier, station: p.station }));
       $('#wSugNote').textContent = picks.length
-        ? 'Added one at a time: each pick is the single unit, anywhere, that most cuts patient waits given the picks before it. Stations that sit close together score almost the same, so treat the station as "this area".'
+        ? 'Added one at a time: each pick is the single unit, anywhere, that most cuts patient waits given the picks before it. Sites close together score almost the same, so read each pick as "this area". Adding past a station’s bays means a level upgrade; no station goes over 6 units.'
         : 'No single added unit made a meaningful difference.';
       btn.disabled = false; btn.textContent = 'Suggest the next 5 units';
       savePlan();

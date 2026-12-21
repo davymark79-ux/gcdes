@@ -90,14 +90,15 @@
       return { id: v.id, name: v.caption, tier: G.emsTier(v), station: b.id, lat: b.latitude, lon: b.longitude };
     });
   }
-  function applyChanges(fleet, changes, buildings) {
-    const bById = new Map(buildings.map(b => [b.id, b]));
+  // Changes refer to sites from candidates(): an existing EMS-capable building, or a new EMS station site
+  function applyChanges(fleet, changes, cands) {
+    const byId = new Map(cands.map(c => [String(c.id), c]));
     const out = fleet.slice();
     (changes || []).forEach((ch, k) => {
-      const b = bById.get(+ch.station); if (!b) return;
-      if (ch.count > 0) for (let i = 0; i < ch.count; i++) out.push({ id: 'new-' + k + '-' + i, name: `New ${ch.tier} @ ${b.caption}`, tier: ch.tier, station: b.id, lat: b.latitude, lon: b.longitude, added: true });
+      const c = byId.get(String(ch.station)); if (!c) return;
+      if (ch.count > 0) for (let i = 0; i < ch.count; i++) out.push({ id: 'new-' + k + '-' + i, name: `New ${ch.tier} @ ${c.caption}`, tier: ch.tier, station: c.bid, lat: c.latitude, lon: c.longitude, added: true });
       if (ch.count < 0) for (let i = 0; i < -ch.count; i++) {
-        const j = out.findIndex(u => u.station === b.id && u.tier === ch.tier && !u.added); if (j >= 0) out.splice(j, 1);
+        const j = out.findIndex(u => u.station === c.bid && u.tier === ch.tier && !u.added); if (j >= 0) out.splice(j, 1);
       }
     });
     return out;
@@ -175,19 +176,32 @@
   function suggest(jobs, fleet, tm, opt, candidates, tiers) {
     const baseScore = score(simulate(jobs, fleet, tm, opt));
     const out = [];
+    const added = {}; fleet.forEach(u => { if (u.added) added[u.station] = (added[u.station] || 0) + 1; });
     candidates.forEach(b => tiers.forEach(tier => {
-      const f = fleet.concat([{ id: 'try', name: '', tier, station: b.id, lat: b.latitude, lon: b.longitude, added: true }]);
-      out.push({ station: b.id, caption: b.caption, tier, gain: baseScore - score(simulate(jobs, f, tm, opt)) });
+      if (b.room != null && (added[b.bid] || 0) >= b.room) return;
+      const f = fleet.concat([{ id: 'try', name: '', tier, station: b.bid, lat: b.latitude, lon: b.longitude, added: true }]);
+      out.push({ station: b.id, caption: b.caption, kind: b.kind, tier, gain: baseScore - score(simulate(jobs, f, tm, opt)) });
     }));
     return out.sort((a, b) => b.gain - a.gain);
   }
 
-  // Where an ambulance can be added: EMS stations, and fire stations (which need the Ambulance Extension)
-  function candidates(buildings) {
-    return buildings.filter(b => b.building_type === 3 || b.building_type === 0).map(b => ({
-      id: b.id, caption: b.caption, latitude: b.latitude, longitude: b.longitude,
-      needsExt: b.building_type === 0 && !(b.extensions || []).some(e => /ambulance/i.test(e.caption) && e.enabled !== false)
-    })).sort((a, b) => a.caption.localeCompare(b.caption, undefined, { numeric: true }));
+  // Where an ambulance can go:
+  //  - existing: EMS stations, and fire stations that already have the Ambulance Extension
+  //    (up to 6 units; bays = level + 1, so adding past that needs a level upgrade)
+  //  - new: a new EMS station built near a fire station that has no EMS-capable building within 3 miles
+  //    (fire stations here are small buildings with their extension slot used, so they can't add one)
+  const CAP = 6;   // most units a station holds
+  function candidates(buildings, vehicles) {
+    const n = {}; (vehicles || []).forEach(v => { n[v.building_id] = (n[v.building_id] || 0) + 1; });
+    const hasAmbExt = b => (b.extensions || []).some(e => /ambulance/i.test(e.caption) && e.enabled !== false);
+    const ems = buildings.filter(b => b.building_type === 3 || (b.building_type === 0 && hasAmbExt(b)));
+    const out = ems.map(b => ({ id: b.id, bid: b.id, kind: 'existing', caption: b.caption, latitude: b.latitude, longitude: b.longitude,
+      full: (n[b.id] || 0) >= (b.level || 0) + 1, units: n[b.id] || 0, room: Math.max(0, CAP - (n[b.id] || 0)) }));
+    buildings.filter(b => b.building_type === 0 && !hasAmbExt(b)).forEach(b => {
+      if (ems.some(e => miles(e.latitude, e.longitude, b.latitude, b.longitude) < 3)) return;
+      out.push({ id: 'n' + b.id, bid: 'n' + b.id, kind: 'new', units: 0, room: CAP, caption: 'New EMS station near ' + b.caption.replace(/ Fire Rescue Station/, ' Station'), latitude: b.latitude, longitude: b.longitude });
+    });
+    return out.sort((a, b) => (a.kind > b.kind ? 1 : a.kind < b.kind ? -1 : 0) || a.caption.localeCompare(b.caption, undefined, { numeric: true }));
   }
   // Greedy plan: add the single best unit, then the best next one, and so on
   function greedy(jobs, fleet, tm, opt, cands, tiers, steps) {
@@ -195,7 +209,7 @@
     for (let i = 0; i < steps; i++) {
       const s = suggest(jobs, f, tm, opt, cands, tiers)[0]; if (!s || s.gain <= 0.05) break;
       const b = cands.find(x => x.id === s.station);
-      f = f.concat([{ id: 'g' + i, name: '', tier: s.tier, station: b.id, lat: b.latitude, lon: b.longitude, added: true }]);
+      f = f.concat([{ id: 'g' + i, name: '', tier: s.tier, station: b.bid, lat: b.latitude, lon: b.longitude, added: true }]);
       picks.push(s);
     }
     return picks;
