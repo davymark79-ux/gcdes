@@ -1,0 +1,245 @@
+// GCDES v2 — user interface. Data lives in the browser (IndexedDB); analysis comes from analysis.js.
+(function () {
+  'use strict';
+  const G = window.GCDES;
+  const $ = s => document.querySelector(s);
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+  // ---------- storage (IndexedDB) ----------
+  const DB_NAME = 'gcdes-v2', STORE = 'kv';
+  const dbp = new Promise((res, rej) => {
+    const r = indexedDB.open(DB_NAME, 1);
+    r.onupgradeneeded = () => r.result.createObjectStore(STORE);
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+  const idb = (mode, fn) => dbp.then(db => new Promise((res, rej) => {
+    const tx = db.transaction(STORE, mode); const st = tx.objectStore(STORE);
+    const req = fn(st); tx.oncomplete = () => res(req && req.result); tx.onerror = () => rej(tx.error);
+  }));
+  const dbGet = k => idb('readonly', st => st.get(k));
+  const dbSet = (k, v) => idb('readwrite', st => st.put(v, k));
+  const dbClear = () => idb('readwrite', st => st.clear());
+
+  // ---------- state ----------
+  const S = { buildings: null, vehicles: null, missions: null, recording: null, meta: {} };
+  let A = null;   // derived analysis
+
+  async function loadAll() {
+    for (const k of ['buildings', 'vehicles', 'missions', 'recording']) S[k] = (await dbGet(k)) || null;
+    S.meta = (await dbGet('meta')) || {};
+    recompute();
+  }
+
+  // ---------- file intake ----------
+  function detect(json) {
+    if (Array.isArray(json) && json.length) {
+      const x = json[0];
+      if ('building_type' in x) return 'buildings';
+      if ('vehicle_type' in x) return 'vehicles';
+      if ('requirements' in x && 'prerequisites' in x) return 'missions';
+    }
+    if (json && Array.isArray(json.calls) && Array.isArray(json.statusLog)) return 'recording';
+    return null;
+  }
+
+  async function intake(files) {
+    const msgs = [];
+    for (const f of files) {
+      let json;
+      try { json = JSON.parse(await f.text()); } catch (e) { msgs.push(`${f.name}: not readable JSON`); continue; }
+      const kind = detect(json);
+      if (!kind) { msgs.push(`${f.name}: not recognized`); continue; }
+      if (kind === 'recording') {
+        S.recording = G.mergeRecordings([S.recording, json].filter(Boolean));
+        await dbSet('recording', S.recording);
+      } else {
+        S[kind] = json; await dbSet(kind, json);
+      }
+      S.meta[kind] = { file: f.name, loaded: new Date().toISOString() };
+      msgs.push(`${f.name}: loaded as ${kind}`);
+    }
+    await dbSet('meta', S.meta);
+    recompute();
+    alert(msgs.join('\n'));
+  }
+
+  // ---------- derived data ----------
+  function recompute() {
+    const vehicles = S.vehicles || [], buildings = S.buildings || [];
+    const vById = new Map(vehicles.map(v => [v.id, v]));
+    const bById = new Map(buildings.map(b => [b.id, b]));
+    const rec = S.recording || { calls: [], statusLog: [], polls: [], speedLog: [] };
+    const calls = G.analyzeCalls(rec, { missions: S.missions || [] });
+    const status = G.statusAnalysis(rec, vById);
+    A = { vById, bById, rec, calls, status, fleet: G.fleetCounts(vehicles), speedHours: speedHours(rec) };
+    renderAll();
+  }
+
+  // Hours recorded at each speed (only stretches the recorder was actually polling)
+  function speedHours(rec) {
+    const h = {}; const polls = rec.polls.map(t => new Date(t).getTime());
+    for (let i = 1; i < polls.length; i++) {
+      const d = polls[i] - polls[i - 1]; if (d > 180000) continue;
+      const sp = G.speedAt(rec.speedLog, new Date(polls[i - 1]).toISOString()) || 'unknown';
+      h[sp] = (h[sp] || 0) + d / 3600000;
+    }
+    return h;
+  }
+
+  // ---------- formatting ----------
+  const mmss = s => s == null ? '—' : `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
+  const mins = m => m == null ? '—' : m.toFixed(1);
+  const COLORS = { g1: '#2e9e5b', g2: '#a3c639', g3: '#f0b429', g4: '#e8743b', g5: '#c0392b', none: '#555555' };
+  function etaColor(s) {   // plain hex: the map draws on a canvas, which can't read CSS variables
+    if (s == null) return COLORS.none;
+    const m = s / 60;
+    return m <= 5 ? COLORS.g1 : m <= 8 ? COLORS.g2 : m <= 12 ? COLORS.g3 : m <= 18 ? COLORS.g4 : COLORS.g5;
+  }
+  const chip = s => `<span class="chip" style="background:${etaColor(s)}">${s == null ? 'none' : mmss(s)}</span>`;
+  const KEY_BUTTONS = ['1 Engine', '1 Truck', '01 Battalion', '1 Rescue', 'Tanker', 'ALS', 'BLS', 'Fly-Car', '1 Patrol Car', 'Police Sgt.', 'ESU', 'HazMat'];
+  const table = (el, head, rows) => { el.innerHTML = `<tr>${head.map(h => `<th>${h}</th>`).join('')}</tr>` + (rows.length ? rows.join('') : `<tr><td colspan="${head.length}" class="muted">Nothing yet</td></tr>`); };
+
+  function fillSpeedSelect(sel) {
+    const cur = sel.value; const speeds = [...new Set(A.calls.map(c => c.speed).filter(Boolean))].sort((a, b) => parseFloat(a) - parseFloat(b));
+    sel.innerHTML = '<option value="">All speeds</option>' + speeds.map(s => `<option ${s === cur ? 'selected' : ''}>${s}</option>`).join('');
+  }
+
+  // ---------- views ----------
+  function renderAll() { renderStatus(); renderSummary(); renderCalls(); renderUnits(); renderReadiness(); renderData(); if (map) renderMap(); }
+
+  function renderStatus() {
+    const n = k => S[k] ? (S[k].length || 0) : 0;
+    $('#dataStatus').innerHTML = `${n('buildings')} buildings<br>${n('vehicles')} vehicles<br>${n('missions')} mission types<br>${A.calls.length} calls recorded`;
+  }
+
+  function renderSummary() {
+    fillSpeedSelect($('#fSpeed'));
+    const sp = $('#fSpeed').value;
+    const calls = A.calls.filter(c => !sp || c.speed === sp);
+    const real = calls.filter(c => !c.guard);
+    const hours = sp ? (A.speedHours[sp] || 0) : Object.values(A.speedHours).reduce((a, b) => a + b, 0);
+    const inWin = calls.filter(c => A.status.windows.some(([s, e]) => { const t = new Date(c.created).getTime(); return t >= s && t <= e; })).length;
+    const ma = calls.filter(c => c.mutualAid.length).length;
+    // medical calls where ALS or BLS had nothing available at all
+    const dry = real.filter(c => c.eta && c.patients.length && ['ALS', 'BLS'].some(k => k in c.eta && c.eta[k] == null)).length;
+    const tiles = [
+      ['Calls', calls.length], ['Hours recorded', hours.toFixed(1)], ['Calls / hour', hours ? (inWin / hours).toFixed(1) : '—'],
+      ['Mutual aid calls', ma, ma > 0], ['Medical calls with no ALS or BLS available', dry, dry > 0], ['Timed details', calls.length - real.length]
+    ];
+    $('#sumTiles').innerHTML = tiles.map(([l, v, w]) => `<div class="tile ${w ? 'warn' : ''}"><div class="v">${v}</div><div class="l">${l}</div></div>`).join('');
+    $('#sumScope').textContent = sp ? `Showing calls at ${sp}` : 'Showing all recorded calls';
+
+    const fd = G.firstDueStats(calls, KEY_BUTTONS);
+    table($('#sumFirstDue'), ['Unit', 'Calls', 'Median', '90% within', 'Worst', 'None available'],
+      KEY_BUTTONS.filter(k => fd[k].n).map(k => { const f = fd[k];
+        return `<tr><td>${k}</td><td class="n">${f.n}</td><td>${chip(f.median)}</td><td>${chip(f.p90)}</td><td>${chip(f.max)}</td><td class="n">${f.none || ''}</td></tr>`; }));
+
+    const peaks = Object.entries(A.status.peak).filter(([, p]) => p.max > 0).sort((a, b) => b[1].max - a[1].max);
+    table($('#sumPeak'), ['Unit type', 'Peak busy', 'Fleet', 'Share'],
+      peaks.map(([g, p]) => { const f = A.fleet[g] || 0; const share = f ? p.max / f : 0;
+        return `<tr><td>${esc(g)}</td><td class="n">${p.max}</td><td class="n">${f}</td><td><span class="bar" style="width:${Math.round(share * 120)}px;background:${share >= .8 ? 'var(--red)' : share >= .5 ? 'var(--g3)' : 'var(--g1)'}"></span> ${f ? Math.round(share * 100) + '%' : ''}</td></tr>`; }));
+
+    table($('#sumResp'), ['Unit type', 'Runs', 'Median min', '90% min', 'Worst'],
+      G.groupStats(A.status.responses, A.vById, 'minutes').map(r => `<tr><td>${esc(r.group)}</td><td class="n">${r.n}</td><td class="n">${mins(r.median)}</td><td class="n">${mins(r.p90)}</td><td class="n">${mins(r.max)}</td></tr>`));
+  }
+
+  function renderCalls() {
+    const q = $('#cSearch').value.toLowerCase();
+    const rows = A.calls.filter(c => !q || (c.title + ' ' + c.address).toLowerCase().includes(q)).slice().reverse();
+    $('#cCount').textContent = `${rows.length} calls`;
+    const gen = id => { const b = A.bById.get(id); return b ? b.caption.replace(/^(Greene|Columbia) County (Fire Rescue |Police )?/, '') : (id ? id : '—'); };
+    const e = (c, k) => c.eta && k in c.eta && !(c.emsOnly && !['ALS', 'BLS'].includes(k)) ? chip(c.eta[k]) : '';
+    table($('#callsTable'), ['Created', 'Speed', 'Call', 'Address', 'Generated by', 'Engine', 'ALS', 'BLS', 'Patrol', 'Pts (ALS/BLS)', 'Units', 'Mutual aid', 'Still missing'],
+      rows.map(c => `<tr><td>${new Date(c.created).toLocaleString([], { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</td>
+        <td>${c.speed || ''}</td><td class="wrap">${esc(c.title)}${c.guard ? ' <span class="muted small">(detail)</span>' : ''}${c.emsOnly ? ' <span class="muted small">(EMS only)</span>' : ''}</td><td class="wrap">${esc(c.address)}</td><td>${esc(gen(c.generatedBy))}</td>
+        <td>${e(c, '1 Engine')}</td><td>${e(c, 'ALS')}</td><td>${e(c, 'BLS')}</td><td>${e(c, '1 Patrol Car')}</td>
+        <td class="n">${c.patients.length ? c.als + '/' + c.bls : ''}</td><td class="n">${c.units.length || ''}</td>
+        <td>${c.mutualAid.length ? '<b style="color:var(--red)">' + c.mutualAid.length + '</b>' : ''}</td><td class="small wrap">${esc(c.missing.replace('Missing Vehicles: ', ''))}</td></tr>`));
+  }
+
+  function renderUnits() {
+    const by = new Map();
+    A.status.episodes.forEach(e => { const r = by.get(e.id) || { runs: 0, min: 0 }; r.runs++; r.min += e.minutes; by.set(e.id, r); });
+    const rows = [...by.entries()].sort((a, b) => b[1].min - a[1].min).slice(0, 60);
+    table($('#uBusiest'), ['Unit', 'Type', 'Runs', 'Busy (min)', 'Avg run (min)'],
+      rows.map(([id, r]) => { const v = A.vById.get(id); return `<tr><td>${esc(v ? v.caption : id)}</td><td>${esc(G.vehicleGroup(v))}</td><td class="n">${r.runs}</td><td class="n">${Math.round(r.min)}</td><td class="n">${mins(r.min / r.runs)}</td></tr>`; }));
+    const busy = G.groupStats(A.status.episodes, A.vById, 'minutes');
+    table($('#uTypes'), ['Unit type', 'Fleet', 'Runs', 'Median run (min)', '90% run', 'Peak busy'],
+      busy.map(r => `<tr><td>${esc(r.group)}</td><td class="n">${A.fleet[r.group] || ''}</td><td class="n">${r.n}</td><td class="n">${mins(r.median)}</td><td class="n">${mins(r.p90)}</td><td class="n">${(A.status.peak[r.group] || {}).max || ''}</td></tr>`));
+  }
+
+  function renderReadiness() {
+    if (!S.vehicles || !S.buildings) { ['#rOOS', '#rStaff', '#rExt', '#rBld'].forEach(s => table($(s), ['Load vehicles and buildings on the Data page'], [])); return; }
+    const r = G.readiness(S.buildings, S.vehicles);
+    table($('#rOOS'), ['Unit', 'Type', 'Station'], r.outOfService.map(x => `<tr><td>${esc(x.unit)}</td><td>${esc(x.group)}</td><td>${esc(x.station)}</td></tr>`));
+    table($('#rStaff'), ['Unit', 'Type', 'Crew', 'Station'], r.shortStaffed.map(x => `<tr><td>${esc(x.unit)}</td><td>${esc(x.group)}</td><td class="n" style="color:var(--red)">${x.have} / ${x.need}</td><td>${esc(x.station)}</td></tr>`));
+    table($('#rExt'), ['Station', 'Extension'], r.extensionsOff.map(x => `<tr><td>${esc(x.station)}</td><td>${esc(x.extension)}</td></tr>`));
+    table($('#rBld'), ['Building', 'Type'], r.buildingsOff.map(x => `<tr><td>${esc(x.station)}</td><td>${esc(x.type)}</td></tr>`));
+  }
+
+  function renderData() {
+    const label = { buildings: 'Buildings (api/buildings)', vehicles: 'Vehicles (api/vehicles)', missions: 'Mission types (einsaetze.json)', recording: 'Recorder data (merged)' };
+    const count = k => !S[k] ? '—' : k === 'recording' ? `${S[k].calls.length} calls · ${S[k].statusLog.length} status changes` : S[k].length;
+    table($('#dataTable'), ['Data', 'Contents', 'Last file', 'Loaded'],
+      Object.keys(label).map(k => `<tr><td>${label[k]}</td><td>${count(k)}</td><td>${esc((S.meta[k] || {}).file || '')}</td><td>${S.meta[k] ? new Date(S.meta[k].loaded).toLocaleString() : '<span style="color:var(--red)">not loaded</span>'}</td></tr>`));
+  }
+
+  // ---------- map ----------
+  let map = null, callLayer = null, stationLayer = null;
+  const STATION_COLORS = { 0: '#c0392b', 3: '#1f6fd1', 5: '#1b2a49', 28: '#7d4fb3', 11: '#0b8a8a', 27: '#8a6d3b', 2: '#e84393', 14: '#e84393', 1: '#2e9e5b', 6: '#e84393' };
+
+  function initMap() {
+    if (map) return;
+    map = L.map('map', { preferCanvas: true }).setView([42.29, -74.0], 10);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18, attribution: '&copy; OpenStreetMap contributors' }).addTo(map);
+    callLayer = L.layerGroup().addTo(map); stationLayer = L.layerGroup().addTo(map);
+    const btns = new Set(); A.calls.forEach(c => c.eta && Object.keys(c.eta).forEach(k => btns.add(k)));
+    const order = KEY_BUTTONS.filter(k => btns.has(k)).concat([...btns].filter(k => !KEY_BUTTONS.includes(k)).sort());
+    $('#mButton').innerHTML = order.map(k => `<option ${k === 'BLS' ? 'selected' : ''}>${esc(k)}</option>`).join('');
+    $('#mLegend').innerHTML = [['≤5 min', 'var(--g1)'], ['≤8', 'var(--g2)'], ['≤12', 'var(--g3)'], ['≤18', 'var(--g4)'], ['>18', 'var(--g5)'], ['none', 'var(--none)']]
+      .map(([t, c]) => `<span><i style="background:${c}"></i>${t}</span>`).join('');
+    ['#mButton', '#mSpeed', '#mStations'].forEach(s => $(s).addEventListener('change', renderMap));
+  }
+
+  function renderMap() {
+    if (!map) return;
+    fillSpeedSelect($('#mSpeed'));
+    const k = $('#mButton').value, sp = $('#mSpeed').value;
+    callLayer.clearLayers(); stationLayer.clearLayers();
+    if ($('#mStations').checked && S.buildings) {
+      S.buildings.forEach(b => {
+        if (!b.latitude) return;
+        L.circleMarker([b.latitude, b.longitude], { radius: 5, color: '#fff', weight: 1.5, fillColor: STATION_COLORS[b.building_type] || '#666', fillOpacity: 1 })
+          .bindTooltip(esc(b.caption)).addTo(stationLayer);
+      });
+    }
+    A.calls.filter(c => c.lat && (!sp || c.speed === sp)).forEach(c => {
+      const s = c.eta && k in c.eta ? c.eta[k] : undefined;
+      if (s === undefined || (c.emsOnly && !['ALS', 'BLS', 'Fly-Car', 'BLS + Flycar', 'Critical Care'].includes(k))) return;
+      const pop = `<div class="popup"><b>${esc(c.title)}</b><br>${esc(c.address)}<br>${new Date(c.created).toLocaleString()} ${c.speed ? '· ' + c.speed : ''}<table>` +
+        ['1 Engine', 'ALS', 'BLS', '1 Patrol Car'].filter(x => c.eta && x in c.eta).map(x => `<tr><td>${x}</td><td>${chip(c.eta[x])}</td></tr>`).join('') + '</table></div>';
+      L.circleMarker([c.lat, c.lon], { radius: 8, color: c.guard ? '#000' : '#fff', dashArray: c.guard ? '3' : null, weight: 2, fillColor: etaColor(s), fillOpacity: .9 })
+        .bindPopup(pop).addTo(callLayer);
+    });
+  }
+
+  // ---------- wiring ----------
+  document.querySelectorAll('#nav button').forEach(b => b.addEventListener('click', () => {
+    document.querySelectorAll('#nav button').forEach(x => x.classList.toggle('active', x === b));
+    document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + b.dataset.view));
+    if (b.dataset.view === 'map') { initMap(); setTimeout(() => { map.invalidateSize(); renderMap(); }, 50); }
+  }));
+  $('#fSpeed').addEventListener('change', renderSummary);
+  $('#cSearch').addEventListener('input', renderCalls);
+  $('#fileInput').addEventListener('change', e => intake([...e.target.files]));
+  const drop = $('#drop');
+  ['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
+  ['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
+  drop.addEventListener('drop', e => intake([...e.dataTransfer.files]));
+  $('#clearData').addEventListener('click', async () => {
+    if (!confirm('Erase all data stored by GCDES v2 in this browser?')) return;
+    await dbClear(); Object.assign(S, { buildings: null, vehicles: null, missions: null, recording: null, meta: {} }); recompute();
+  });
+
+  loadAll();
+})();

@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<!-- gcdes-v2.0 -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>GCDES v2 — Greene & Columbia Coverage</title>
+  <link rel="stylesheet" href="lib/leaflet.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <aside id="nav">
+    <div class="brand">GCDES <span>v2.0</span></div>
+    <button data-view="summary" class="active">Summary</button>
+    <button data-view="map">Map</button>
+    <button data-view="calls">Calls</button>
+    <button data-view="units">Units</button>
+    <button data-view="readiness">Readiness</button>
+    <button data-view="data">Data</button>
+    <div id="dataStatus" class="muted small"></div>
+  </aside>
+
+  <main>
+    <!-- SUMMARY -->
+    <section id="view-summary" class="view active">
+      <h1>Summary</h1>
+      <div class="filters">
+        <label>Speed <select id="fSpeed"><option value="">All speeds</option></select></label>
+        <span id="sumScope" class="muted"></span>
+      </div>
+      <div id="sumTiles" class="tiles"></div>
+      <h2>First-due when the call came in</h2>
+      <p class="muted small">Nearest available unit of each kind at the moment the call was first opened. Timed details (drills, events) are left out.</p>
+      <table id="sumFirstDue" class="grid"></table>
+      <div class="two">
+        <div>
+          <h2>Peak units busy at once</h2>
+          <p class="muted small">Only while the recorder was running.</p>
+          <table id="sumPeak" class="grid"></table>
+        </div>
+        <div>
+          <h2>Dispatched → on scene</h2>
+          <p class="muted small">From the status log (about 1-minute accuracy).</p>
+          <table id="sumResp" class="grid"></table>
+        </div>
+      </div>
+    </section>
+
+    <!-- MAP -->
+    <section id="view-map" class="view">
+      <div class="mapbar">
+        <label>Color calls by <select id="mButton"></select></label>
+        <label>Speed <select id="mSpeed"><option value="">All speeds</option></select></label>
+        <label><input type="checkbox" id="mStations" checked> Stations</label>
+        <span id="mLegend" class="legend"></span>
+      </div>
+      <div id="map"></div>
+    </section>
+
+    <!-- CALLS -->
+    <section id="view-calls" class="view">
+      <h1>Calls</h1>
+      <div class="filters"><input id="cSearch" placeholder="Filter by title, town, address…"><span id="cCount" class="muted"></span></div>
+      <div class="scroll"><table id="callsTable" class="grid sticky"></table></div>
+    </section>
+
+    <!-- UNITS -->
+    <section id="view-units" class="view">
+      <h1>Units</h1>
+      <p class="muted small">Completed busy periods (left quarters → back in service) while the recorder was running.</p>
+      <div class="two">
+        <div><h2>Busiest units</h2><div class="scroll short"><table id="uBusiest" class="grid"></table></div></div>
+        <div><h2>By unit type</h2><div class="scroll short"><table id="uTypes" class="grid"></table></div></div>
+      </div>
+    </section>
+
+    <!-- READINESS -->
+    <section id="view-readiness" class="view">
+      <h1>Readiness</h1>
+      <p class="muted small">From your latest vehicles and buildings files. Reload them on the Data page to refresh.</p>
+      <div class="two">
+        <div><h2>Out of service</h2><table id="rOOS" class="grid"></table>
+             <h2>Extensions switched off</h2><table id="rExt" class="grid"></table>
+             <h2>Buildings switched off</h2><table id="rBld" class="grid"></table></div>
+        <div><h2>Short-staffed</h2><table id="rStaff" class="grid"></table></div>
+      </div>
+    </section>
+
+    <!-- DATA -->
+    <section id="view-data" class="view">
+      <h1>Data</h1>
+      <p>Drop files here, or pick them. The app recognizes each file by what's inside, so names don't matter.</p>
+      <div id="drop" class="drop">
+        <strong>Drop files</strong> — buildings, vehicles, missions (einsaetze), and recorder exports
+        <br><input type="file" id="fileInput" multiple accept=".json,.txt">
+      </div>
+      <table id="dataTable" class="grid"></table>
+      <p class="small muted">Where to get the game files (while signed in to Mission Chief):
+        <code>missionchief.com/api/buildings</code>, <code>/api/vehicles</code>, <code>/einsaetze.json</code> — open each, Ctrl+S to save.</p>
+      <button id="clearData" class="danger">Clear all stored data</button>
+    </section>
+  </main>
+
+  <script src="lib/leaflet.js"></script>
+  <script src="analysis.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
