@@ -73,9 +73,19 @@
   function cleanReading(call) {
     const snaps = call.snapshots || [];
     const hasEta = s => s && Object.values(s.buttons || {}).some(b => b.eta != null);
-    let s = snaps.find(x => x.etaReady !== false && x.phase !== 'dispatch' && !(x.units || []).length && hasEta(x));
-    if (!s) s = snaps.find(x => x.phase === 'dispatch' && hasEta(x));
-    return s || null;
+    // Buttons fill in one at a time, so an early snapshot can show "none" for a unit that is free.
+    // Take the pre-dispatch snapshot with the most ETAs, then fill remaining gaps from the dispatch snapshot.
+    const filled = x => Object.values(x.buttons || {}).filter(b => b.eta != null).length;
+    const pre = snaps.filter(x => x.etaReady !== false && x.phase !== 'dispatch' && !(x.units || []).length && hasEta(x));
+    const disp = snaps.find(x => x.phase === 'dispatch' && hasEta(x));
+    let s = pre.reduce((best, x) => (!best || filled(x) > filled(best)) ? x : best, null);
+    if (!s) return disp || null;
+    if (disp) {
+      const buttons = Object.assign({}, s.buttons);
+      for (const k in buttons) if (buttons[k].eta == null && disp.buttons && disp.buttons[k] && disp.buttons[k].eta != null) buttons[k] = disp.buttons[k];
+      s = Object.assign({}, s, { buttons });
+    }
+    return s;
   }
 
   function guardMissionIds(missions) {
