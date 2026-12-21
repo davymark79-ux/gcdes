@@ -181,6 +181,23 @@
     return { windows, episodes, responses, peak, finalState: state };
   }
 
+  // Tag each busy stretch with the call it served: 'detail' (timed drills/events), 'emergency', or 'unknown'
+  function tagEpisodes(episodes, rec, calls) {
+    const guardById = new Map(calls.map(c => [c.id, c.guard]));
+    const seen = new Map();   // vehicleId -> [{t, callId}]
+    const add = (id, t, callId) => { if (!id) return; if (!seen.has(id)) seen.set(id, []); seen.get(id).push({ t, callId }); };
+    rec.calls.forEach(c => (c.snapshots || []).forEach(s => {
+      const t = P(s.t);
+      (s.units || []).forEach(u => add(u.vehicleId, t, c.id));
+      (s.sent || []).forEach(r => add(r.id, t, c.id));
+    }));
+    return episodes.map(e => {
+      const hits = (seen.get(e.id) || []).filter(h => h.t >= e.start - 180000 && h.t <= e.end);
+      const callId = hits.length ? hits[0].callId : null;
+      return Object.assign({}, e, { callId, kind: callId == null ? 'unknown' : guardById.get(callId) ? 'detail' : 'emergency' });
+    });
+  }
+
   function groupStats(items, vehiclesById, field) {
     const g = {};
     items.forEach(it => { const k = vehicleGroup(vehiclesById.get(it.id)); (g[k] = g[k] || []).push(it[field]); });
@@ -277,6 +294,7 @@
   }
 
   root.GCDES = {
+    tagEpisodes,
     emsTier, emsTimeline, majorIncidents,
     OWN_ACCOUNT, VEHICLE_TYPES, BUILDING_TYPES, vehicleGroup, mergeRecordings, speedAt, cleanReading,
     analyzeCalls, firstDueStats, statusAnalysis, groupStats, fleetCounts, readiness, coverageWindows, median, pct

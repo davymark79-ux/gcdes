@@ -241,12 +241,20 @@
   }
 
   function renderUnits() {
+    const eps = G.tagEpisodes(A.status.episodes, A.rec, A.calls);
     const by = new Map();
-    A.status.episodes.forEach(e => { const r = by.get(e.id) || { runs: 0, min: 0 }; r.runs++; r.min += e.minutes; by.set(e.id, r); });
-    const rows = [...by.entries()].sort((a, b) => b[1].min - a[1].min).slice(0, 60);
-    table($('#uBusiest'), ['Unit', 'Type', 'Runs', 'Busy (min)', 'Avg run (min)'],
-      rows.map(([id, r]) => { const v = A.vById.get(id); return `<tr><td>${esc(v ? v.caption : id)}</td><td>${esc(G.vehicleGroup(v))}</td><td class="n">${r.runs}</td><td class="n">${Math.round(r.min)}</td><td class="n">${mins(r.min / r.runs)}</td></tr>`; }));
-    const busy = G.groupStats(A.status.episodes, A.vById, 'minutes');
+    eps.forEach(e => {
+      const r = by.get(e.id) || { emergency: { runs: 0, min: 0 }, detail: { runs: 0, min: 0 }, unknown: { runs: 0, min: 0 } };
+      r[e.kind].runs++; r[e.kind].min += e.minutes; by.set(e.id, r);
+    });
+    // ranked by emergency workload; details (drills, events) shown separately
+    const work = r => r.emergency.min + r.unknown.min;
+    const rows = [...by.entries()].sort((a, b) => work(b[1]) - work(a[1])).slice(0, 80);
+    const cell = x => x.runs ? `<td class="n">${x.runs}</td><td class="n">${Math.round(x.min)}</td>` : '<td></td><td></td>';
+    table($('#uBusiest'), ['Unit', 'Type', 'Calls', 'Busy min', 'Untagged runs', 'Untagged min', 'Details', 'Detail min'],
+      rows.map(([id, r]) => { const v = A.vById.get(id);
+        return `<tr><td>${esc(v ? v.caption : id)}</td><td>${esc(G.vehicleGroup(v))}</td>${cell(r.emergency)}${cell(r.unknown)}${cell(r.detail)}</tr>`; }));
+    const busy = G.groupStats(eps.filter(e => e.kind !== 'detail'), A.vById, 'minutes');
     table($('#uTypes'), ['Unit type', 'Fleet', 'Runs', 'Median run (min)', '90% run', 'Peak busy'],
       busy.map(r => `<tr><td>${esc(r.group)}</td><td class="n">${A.fleet[r.group] || ''}</td><td class="n">${r.n}</td><td class="n">${mins(r.median)}</td><td class="n">${mins(r.p90)}</td><td class="n">${(A.status.peak[r.group] || {}).max || ''}</td></tr>`));
   }

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- gcdes-v2.1 -->
+<!-- gcdes-v2.1.1 -->
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -9,7 +9,7 @@
 </head>
 <body>
   <aside id="nav">
-    <div class="brand">GCDES <span>v2.1</span></div>
+    <div class="brand">GCDES <span>v2.1.1</span></div>
     <button data-view="summary" class="active">Summary</button>
     <button data-view="map">Map</button>
     <button data-view="ems">EMS</button>
@@ -35,7 +35,7 @@
       <div class="two">
         <div>
           <h2>Peak units busy at once</h2>
-          <p class="muted small">Only while the recorder was running.</p>
+          <p class="muted small">Only while the recorder was running, ranked by emergency work. Timed details (drills, events) are counted separately. "Untagged" means the unit was not seen on a call you opened, for example sent from the call list.</p>
           <table id="sumPeak" class="grid"></table>
         </div>
         <div>
@@ -82,7 +82,7 @@
       <p class="muted small">Completed busy periods (left quarters → back in service) while the recorder was running.</p>
       <div class="two">
         <div><h2>Busiest units</h2><div class="scroll short"><table id="uBusiest" class="grid"></table></div></div>
-        <div><h2>By unit type</h2><div class="scroll short"><table id="uTypes" class="grid"></table></div></div>
+        <div><h2>By unit type (emergencies only)</h2><div class="scroll short"><table id="uTypes" class="grid"></table></div></div>
       </div>
     </section>
 
