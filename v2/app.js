@@ -260,11 +260,36 @@
       busy.map(r => `<tr><td>${esc(r.group)}</td><td class="n">${A.fleet[r.group] || ''}</td><td class="n">${r.n}</td><td class="n">${mins(r.median)}</td><td class="n">${mins(r.p90)}</td><td class="n">${(A.status.peak[r.group] || {}).max || ''}</td></tr>`));
   }
 
+  // Readiness tags: why a unit is out, so expected outages don't look like problems
+  let tags = {};
+  dbGet('tags').then(t => { tags = t || {}; if (A) renderReadiness(); });
+  const TAGS = ['', 'Awaiting training', 'Awaiting hire', 'On purpose'];
   function renderReadiness() {
-    if (!S.vehicles || !S.buildings) { ['#rOOS', '#rStaff', '#rExt', '#rBld', '#rType'].forEach(s => table($(s), ['Load vehicles and buildings on the Data page'], [])); return; }
+    if (!S.vehicles || !S.buildings) { ['#rOOS', '#rStaff', '#rExt', '#rBld', '#rType', '#rExpected'].forEach(s => table($(s), ['Load vehicles and buildings on the Data page'], [])); return; }
     const r = G.readiness(S.buildings, S.vehicles);
-    table($('#rOOS'), ['Unit', 'Type', 'Station'], r.outOfService.map(x => `<tr><td>${esc(x.unit)}</td><td>${esc(x.group)}</td><td>${esc(x.station)}</td></tr>`));
-    table($('#rStaff'), ['Unit', 'Type', 'Crew', 'Station'], r.shortStaffed.map(x => `<tr><td>${esc(x.unit)}</td><td>${esc(x.group)}</td><td class="n" style="color:var(--red)">${x.have} / ${x.need}</td><td>${esc(x.station)}</td></tr>`));
+    const hiring = id => { const b = A.bById.get(id); return b && b.hiring_phase > 0 && b.personal_count < b.personal_count_target; };
+    const tagOf = x => (tags[x.id] && tags[x.id].kind) || (hiring(x.building) ? 'Awaiting hire' : '');
+    const auto = x => !(tags[x.id] && tags[x.id].kind) && hiring(x.building);
+    const pick = x => `<select data-tag="${x.id}">${TAGS.map(t => `<option ${t === tagOf(x) && !auto(x) ? 'selected' : ''} value="${t}">${t || (auto(x) ? '(auto: hiring)' : '—')}</option>`).join('')}</select>`;
+    const note = x => `<input type="text" data-note="${x.id}" value="${esc((tags[x.id] || {}).note || '')}" placeholder="note" style="width:140px">`;
+    const oos = r.outOfService.map(x => Object.assign({ why: 'Out of service' }, x));
+    const staff = r.shortStaffed.map(x => Object.assign({ why: 'Short-staffed' }, x));
+    const open = l => l.filter(x => !tagOf(x));
+    table($('#rOOS'), ['Unit', 'Type', 'Station', 'Tag'], open(oos).map(x => `<tr><td>${esc(x.unit)}</td><td>${esc(x.group)}</td><td>${esc(x.station)}</td><td>${pick(x)}</td></tr>`));
+    table($('#rStaff'), ['Unit', 'Type', 'Crew', 'Station', 'Tag'], open(staff).map(x => `<tr><td>${esc(x.unit)}</td><td>${esc(x.group)}</td><td class="n" style="color:var(--red)">${x.have} / ${x.need}</td><td>${esc(x.station)}</td><td>${pick(x)}</td></tr>`));
+    const seen = new Set(), expected = [];
+    oos.concat(staff).forEach(x => { if (tagOf(x) && !seen.has(x.id)) { seen.add(x.id); expected.push(x); } });
+    table($('#rExpected'), ['Unit', 'Type', 'Station', 'Why it\u2019s out', 'Crew', 'Tag', 'Note'], expected.map(x => {
+      const st = staff.find(y => y.id === x.id), o = oos.some(y => y.id === x.id);
+      return `<tr><td>${esc(x.unit)}</td><td>${esc(x.group)}</td><td>${esc(x.station)}</td><td>${[o ? 'Out of service' : '', st ? 'Short-staffed' : ''].filter(Boolean).join(', ')}</td><td class="n">${st ? st.have + ' / ' + st.need : ''}</td><td>${pick(x)}</td><td>${note(x)}</td></tr>`;
+    }));
+    document.querySelectorAll('#view-readiness [data-tag]').forEach(el => el.addEventListener('change', () => {
+      const id = el.dataset.tag; tags[id] = Object.assign({}, tags[id], { kind: el.value }); if (!el.value && !tags[id].note) delete tags[id];
+      dbSet('tags', tags); renderReadiness();
+    }));
+    document.querySelectorAll('#view-readiness [data-note]').forEach(el => el.addEventListener('change', () => {
+      const id = el.dataset.note; tags[id] = Object.assign({ kind: tagOf({ id, building: null }) }, tags[id], { note: el.value }); dbSet('tags', tags);
+    }));
     table($('#rExt'), ['Station', 'Extension'], r.extensionsOff.map(x => `<tr><td>${esc(x.station)}</td><td>${esc(x.extension)}</td></tr>`));
     table($('#rType'), ['Unit', 'Type', 'Station'], r.missingCustomType.map(x => `<tr><td>${esc(x.unit)}</td><td>${esc(x.group)}</td><td>${esc(x.station)}</td></tr>`));
     table($('#rBld'), ['Building', 'Type'], r.buildingsOff.map(x => `<tr><td>${esc(x.station)}</td><td>${esc(x.type)}</td></tr>`));
@@ -324,9 +349,9 @@
   let plan = [];         // [{sign, count, tier, station}]
   dbGet('plan').then(p => { plan = p || []; });
   // Prices Christopher gave (2026-12-21). Unit prices are fixed; station and level prices rise as you build.
-  const DEFAULT_COSTS = { unit: { ALS: 5000, BLS: 5000, FLY: 4000 }, station: 100000, levels: [10000, null, null, null, null] };   // vehicle market, 2026-12-21
+  const DEFAULT_COSTS = { unit: { ALS: 5000, BLS: 5000, FLY: 4000 }, station: 100000, levels: [10000, null, null, null, 100000] };   // vehicle market, 2026-12-21
   let costs = JSON.parse(JSON.stringify(DEFAULT_COSTS));
-  dbGet('costs').then(c => { if (c) { costs = c; if (costs.unit.FLY == null) costs.unit.FLY = 4000; if (costs.station == null) costs.station = 100000; } fillCosts(); });
+  dbGet('costs').then(c => { if (c) { costs = c; if (costs.unit.FLY == null) costs.unit.FLY = 4000; if (costs.station == null) costs.station = 100000; if (costs.levels[4] == null) costs.levels[4] = 100000; } fillCosts(); });
   const COST_FIELDS = [['cALS', c => c.unit.ALS, (c, v) => c.unit.ALS = v], ['cBLS', c => c.unit.BLS, (c, v) => c.unit.BLS = v],
     ['cFLY', c => c.unit.FLY, (c, v) => c.unit.FLY = v], ['cStation', c => c.station, (c, v) => c.station = v]]
     .concat([1, 2, 3, 4, 5].map(L => ['cL' + L, c => c.levels[L - 1], (c, v) => c.levels[L - 1] = v]));

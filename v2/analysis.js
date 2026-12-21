@@ -9,7 +9,7 @@
 
   const VEHICLE_TYPES = {
     0: 'Engine', 2: 'Ladder', 3: 'Battalion Chief', 4: 'Rescue', 5: 'ALS', 6: 'Mask Services',
-    7: 'Tanker', 8: 'Utility', 9: 'HazMat', 10: 'Patrol', 11: 'Medical Helo', 12: 'Mobile Command',
+    7: 'Tanker', 8: 'Utility', 9: 'HazMat', 10: 'Patrol', 11: 'Medical Helo', 12: 'Mobile Command', 20: 'Mass Casualty Unit', 59: 'EMS Ops Support (LSU)',
     15: 'Fly-Car', 16: 'Armored Vehicle', 17: 'ARFF', 18: 'Squad', 19: 'K9', 21: 'Heavy Rescue',
     22: 'Light Boat', 23: 'Motorcycle', 24: 'Fire Boat', 26: 'ESU Truck', 27: 'BLS', 28: 'EMS Rescue',
     29: 'EMS Chief', 31: 'Brush', 47: 'Police Sgt', 50: 'EMS HazMat', 55: 'Patrol Boat',
@@ -215,9 +215,9 @@
     const name = v => v.caption;
     const station = v => (bById.get(v.building_id) || {}).caption || '';
     return {
-      outOfService: vehicles.filter(v => v.fms_real === 6).map(v => ({ unit: name(v), station: station(v), group: vehicleGroup(v) })),
+      outOfService: vehicles.filter(v => v.fms_real === 6).map(v => ({ id: v.id, building: v.building_id, unit: name(v), station: station(v), group: vehicleGroup(v) })),
       shortStaffed: vehicles.filter(v => v.max_personnel_override && (v.assigned_personnel_count || 0) < v.max_personnel_override)
-        .map(v => ({ unit: name(v), station: station(v), group: vehicleGroup(v), have: v.assigned_personnel_count || 0, need: v.max_personnel_override })),
+        .map(v => ({ id: v.id, building: v.building_id, unit: name(v), station: station(v), group: vehicleGroup(v), have: v.assigned_personnel_count || 0, need: v.max_personnel_override })),
       extensionsOff: buildings.flatMap(b => (b.extensions || []).filter(e => !e.enabled).map(e => ({ station: b.caption, extension: e.caption }))),
       missingCustomType: vehicles.filter(v => ([5, 27, 50].includes(v.vehicle_type)) && !['ALS', 'BLS'].includes(v.vehicle_type_caption))
         .map(v => ({ unit: name(v), station: station(v), group: vehicleGroup(v) })),

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- gcdes-v2.3.1 -->
+<!-- gcdes-v2.3.2 -->
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -9,7 +9,7 @@
 </head>
 <body>
   <aside id="nav">
-    <div class="brand">GCDES <span>v2.3.1</span></div>
+    <div class="brand">GCDES <span>v2.3.2</span></div>
     <button data-view="summary" class="active">Summary</button>
     <button data-view="map">Map</button>
     <button data-view="ems">EMS</button>
@@ -148,7 +148,7 @@
     <!-- READINESS -->
     <section id="view-readiness" class="view">
       <h1>Readiness</h1>
-      <p class="muted small">From your latest vehicles and buildings files. Reload them on the Data page to refresh.</p>
+      <p class="muted small">From your latest vehicles and buildings files. Reload them on the Data page to refresh. Tag a unit to say why it's out (awaiting training, a hire, or on purpose); tagged units move to "Expected" below. Units at a station that is still hiring are tagged "Awaiting hire" automatically.</p>
       <div class="two">
         <div><h2>Out of service</h2><table id="rOOS" class="grid"></table>
              <h2>Extensions switched off</h2><table id="rExt" class="grid"></table>
@@ -158,6 +158,8 @@
              <p class="muted small">Your response buttons won't send these until the custom vehicle type is set.</p>
              <table id="rType" class="grid"></table></div>
       </div>
+      <h2>Expected: tagged or waiting on hires</h2>
+      <table id="rExpected" class="grid"></table>
     </section>
 
     <!-- DATA -->
