@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- gcdes-v2.1.1 -->
+<!-- gcdes-v2.2 -->
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -9,12 +9,13 @@
 </head>
 <body>
   <aside id="nav">
-    <div class="brand">GCDES <span>v2.1.1</span></div>
+    <div class="brand">GCDES <span>v2.2</span></div>
     <button data-view="summary" class="active">Summary</button>
     <button data-view="map">Map</button>
     <button data-view="ems">EMS</button>
     <button data-view="calls">Calls</button>
     <button data-view="units">Units</button>
+    <button data-view="whatif">What if</button>
     <button data-view="readiness">Readiness</button>
     <button data-view="data">Data</button>
     <div id="dataStatus" class="muted small"></div>
@@ -86,6 +87,47 @@
       </div>
     </section>
 
+    <!-- WHAT IF -->
+    <section id="view-whatif" class="view">
+      <h1>What if: ambulance fleet</h1>
+      <p class="muted small" style="max-width:900px">Replays every patient you recorded against your ambulances, then against your ambulances plus the changes below. Each patient gets whichever unit can reach them first: an ALS ambulance or a BLS + Fly-Car pair for ALS patients, a BLS for BLS patients (an ALS only if it is 5+ minutes closer). Mountain rescue patients count as ALS. A unit stays tied up for its drive plus the time after arrival set here. Drive times come from a fit to the game's own response timers.</p>
+      <div class="filters">
+        <label>Replay as if played at <select id="wSpeed"></select></label>
+        <label>ALS tied up after arrival <input id="wRestALS" type="number" min="5" max="180" style="width:60px"> min</label>
+        <label>BLS <input id="wRestBLS" type="number" min="5" max="180" style="width:60px"> min</label>
+        <span id="wRestNote" class="muted small"></span>
+      </div>
+      <div class="wgrid">
+        <div class="panel">
+          <h2 style="margin-top:0">Changes to try</h2>
+          <div id="wFleet" class="muted small"></div>
+          <table id="wChanges" class="grid"></table>
+          <div class="addrow">
+            <select id="wSign"><option value="1">Add</option><option value="-1">Remove</option></select>
+            <input id="wCount" type="number" min="1" max="10" value="1" style="width:50px">
+            <select id="wTier"><option value="ALS">ALS</option><option value="BLS">BLS</option><option value="FLY">Fly-Car</option></select>
+            <span>at</span> <select id="wStation"></select>
+            <button id="wAdd" class="btn">Add</button>
+          </div>
+          <div class="addrow">
+            <button id="wSuggest" class="btn primary">Suggest the next 5 units</button>
+            <label class="small"><input type="checkbox" id="wSugALS" checked> ALS</label>
+            <label class="small"><input type="checkbox" id="wSugBLS" checked> BLS</label>
+            <label class="small"><input type="checkbox" id="wSugFLY" checked> Fly-Car</label>
+            <button id="wClear" class="btn">Clear all</button>
+          </div>
+          <p id="wSugNote" class="muted small"></p>
+        </div>
+        <div>
+          <table id="wResults" class="grid"></table>
+          <p id="wCheck" class="muted small"></p>
+        </div>
+      </div>
+      <h2>Calls that change the most</h2>
+      <p class="muted small">Time until the first ambulance (or BLS + Fly-Car pair) reaches each call's first patient, routine calls only.</p>
+      <div class="scroll short"><table id="wCalls" class="grid sticky"></table></div>
+    </section>
+
     <!-- READINESS -->
     <section id="view-readiness" class="view">
       <h1>Readiness</h1>
@@ -118,6 +160,7 @@
 
   <script src="lib/leaflet.js"></script>
   <script src="analysis.js"></script>
+  <script src="sim.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

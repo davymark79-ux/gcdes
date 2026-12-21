@@ -54,3 +54,14 @@ table.grid td.wrap { white-space: normal; min-width: 160px; max-width: 280px; }
 .chart .tip { position: absolute; pointer-events: none; background: #20262f; color: #fff; font-size: 12px; padding: 6px 8px; border-radius: 6px; white-space: nowrap; display: none; }
 .chart .key { font-size: 12px; color: var(--muted); display: flex; gap: 14px; margin-top: 2px; }
 .chart .key i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 4px; }
+.wgrid { display: grid; grid-template-columns: minmax(420px, 1fr) 1.2fr; gap: 24px; align-items: start; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+.addrow { display: flex; gap: 8px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
+.btn { background: #fff; border: 1px solid #b7c0cc; border-radius: 6px; padding: 5px 10px; font: inherit; cursor: pointer; }
+.btn:hover { background: #f0f2f5; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.primary:disabled { opacity: .6; cursor: wait; }
+.btn.x { padding: 0 7px; line-height: 20px; color: var(--muted); }
+td.better { color: #1f7a45; font-weight: 600; } td.worse { color: var(--red); font-weight: 600; }
+tr.sec td { background: #eef1f5; font-weight: 600; font-size: 12px; color: #3b4554; }
+input[type=number] { padding: 4px 6px; border: 1px solid var(--line); border-radius: 5px; font: inherit; }

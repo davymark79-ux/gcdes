@@ -71,6 +71,7 @@
     const rec = S.recording || { calls: [], statusLog: [], polls: [], speedLog: [] };
     const calls = G.analyzeCalls(rec, { missions: S.missions || [] });
     const status = G.statusAnalysis(rec, vById);
+    W = null;
     A = { vById, bById, rec, calls, status, fleet: G.fleetCounts(vehicles), speedHours: speedHours(rec) };
     renderAll();
   }
@@ -105,7 +106,7 @@
   }
 
   // ---------- views ----------
-  function renderAll() { renderStatus(); renderSummary(); renderEMS(); renderCalls(); renderUnits(); renderReadiness(); renderData(); if (map) renderMap(); }
+  function renderAll() { renderStatus(); renderSummary(); renderEMS(); renderCalls(); renderUnits(); renderReadiness(); renderData(); renderWhatIf(); if (map) renderMap(); }
 
   function renderStatus() {
     const n = k => S[k] ? (S[k].length || 0) : 0;
@@ -315,10 +316,123 @@
     });
   }
 
+
+  // ---------- what if (v2.2) ----------
+  const SIM = window.GCDES_SIM;
+  const TIER_NAME = { ALS: 'ALS', BLS: 'BLS', FLY: 'Fly-Car' };
+  let W = null;          // cached model inputs, rebuilt when data changes
+  let plan = [];         // [{sign, count, tier, station}]
+  dbGet('plan').then(p => { plan = p || []; });
+
+  function whatIfModel() {
+    if (W) return W;
+    const V = S.vehicles || [], B = S.buildings || [];
+    const tm = SIM.fitTravel(A.rec, V, B);
+    const rest = SIM.measuredRest(A.rec, V);
+    W = { tm, rest, fleet: SIM.baseFleet(V, B), cands: SIM.candidates(B), jobsBy: {} };
+    return W;
+  }
+  function whatIfJobs(sp) {
+    const key = sp || 'rec';
+    return W.jobsBy[key] || (W.jobsBy[key] = SIM.buildJobs(A.rec, A.calls, sp || null));
+  }
+
+  function renderWhatIf() {
+    if (!$('#view-whatif').classList.contains('active')) return;
+    if (!S.vehicles || !S.buildings || !A.calls.length) { $('#wResults').innerHTML = '<tr><td class="muted">Load buildings, vehicles and a recording first (Data page).</td></tr>'; return; }
+    const m = whatIfModel();
+    // speed choices
+    const sel = $('#wSpeed'), cur = sel.value || (sel.dataset.init ? '' : '0.5x');
+    sel.dataset.init = 1;
+    sel.innerHTML = [['', 'As recorded'], ['0.33x', '0.33x'], ['0.5x', '0.5x'], ['1x', '1x']].map(([v, t]) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${t}</option>`).join('');
+    const rA = $('#wRestALS'), rB = $('#wRestBLS');
+    if (!rA.value) rA.value = m.rest.ALS || 44;
+    if (!rB.value) rB.value = m.rest.BLS || 23;
+    $('#wRestNote').textContent = `Measured from your status log: ALS ${m.rest.ALS ?? '—'} min (${m.rest.ALSn} runs), BLS ${m.rest.BLS ?? '—'} min (${m.rest.BLSn} runs)`;
+    if (!$('#wStation').options.length)
+      $('#wStation').innerHTML = m.cands.map(c => `<option value="${c.id}">${esc(c.caption)}${c.needsExt ? ' (needs Ambulance Ext.)' : ''}</option>`).join('');
+    const cnt = t => m.fleet.filter(u => u.tier === t).length;
+    $('#wFleet').textContent = `Ambulances the response buttons can send today: ${cnt('ALS')} ALS · ${cnt('BLS')} BLS · ${cnt('FLY')} Fly-Car (crewed, custom type set, in service).`;
+
+    const bById = A.bById;
+    table($('#wChanges'), ['Change', 'Unit', 'Station', ''], plan.map((ch, i) => {
+      const b = bById.get(+ch.station), c = m.cands.find(x => x.id === +ch.station);
+      return `<tr><td class="n">${ch.count > 0 ? '+' : '−'}${Math.abs(ch.count)}</td><td>${TIER_NAME[ch.tier]}</td><td>${esc(b ? b.caption : ch.station)}${c && c.needsExt && ch.count > 0 ? ' <span class="muted small">needs Ambulance Ext.</span>' : ''}</td><td><button class="btn x" data-del="${i}" title="Remove">×</button></td></tr>`;
+    }));
+    $('#wChanges').querySelectorAll('[data-del]').forEach(b => b.addEventListener('click', () => { plan.splice(+b.dataset.del, 1); savePlan(); }));
+
+    const sp = sel.value, jobs = whatIfJobs(sp);
+    const opt = { restALS: +rA.value || 44, restBLS: +rB.value || 23 };
+    const fleet2 = SIM.applyChanges(m.fleet, plan, S.buildings);
+    const simA = SIM.simulate(jobs, m.fleet, m.tm, opt), simB = SIM.simulate(jobs, fleet2, m.tm, opt);
+    const a = SIM.summarize(simA, jobs), b = SIM.summarize(simB, jobs);
+
+    const mn = v => v == null ? '—' : (v / 60).toFixed(1);
+    const diff = (x, y, unit, lowerBetter = true, f = v => v) => {
+      if (x == null || y == null) return '<td></td>';
+      const d = f(y) - f(x); if (Math.abs(d) < 0.05) return '<td class="n muted">same</td>';
+      const good = lowerBetter ? d < 0 : d > 0;
+      return `<td class="n ${good ? 'better' : 'worse'}">${d > 0 ? '+' : '−'}${Math.abs(d).toFixed(unit ? 1 : 0)}${unit}</td>`;
+    };
+    const sec = t => `<tr class="sec"><td colspan="4">${t}</td></tr>`;
+    const row = (label, x, y, isTime) => isTime
+      ? `<tr><td>${label}</td><td class="n">${mn(x)}</td><td class="n">${mn(y)}</td>${diff(x, y, ' min', true, v => v / 60)}</tr>`
+      : `<tr><td>${label}</td><td class="n">${x}</td><td class="n">${y}</td>${diff(x, y, '')}</tr>`;
+    const block = (k, title) => {
+      const x = a[k], y = b[k]; if (!x.n) return '';
+      return sec(`${title}: ${x.n} patients`) +
+        row('Median minutes to an ambulance', x.median, y.median, true) +
+        row('90% reached within (min)', x.p90, y.p90, true) +
+        row('Patients waiting more than 15 min', x.over15, y.over15) +
+        row('Patients who had to wait for a unit to free up', x.waited, y.waited);
+    };
+    $('#wResults').innerHTML = `<tr><th>${sp ? 'Replayed at ' + sp : 'Replayed as recorded'}</th><th>Current fleet</th><th>With changes</th><th>Change</th></tr>` +
+      block('ALS', 'Routine calls, ALS') + block('BLS', 'Routine calls, BLS') +
+      block('majorALS', 'Major incidents (10+ patients or 20+ units), ALS') + block('majorBLS', 'Major incidents, BLS') +
+      sec('Whole county') +
+      row('Minutes with no ALS-capable unit free', a.zero, b.zero) +
+      row('ALS patients handled by a BLS + Fly-Car pair', a.pairs, b.pairs).replace(/class="n (better|worse)"/, 'class="n"');
+    const chk = SIM.modelCheck(sp ? SIM.simulate(whatIfJobs(''), m.fleet, m.tm, opt) : simA, A.calls);
+    $('#wCheck').innerHTML = `Model check: on calls where the game showed a free ambulance when you opened them, its median drive was ALS ${mmss(chk.ALS.game)} and BLS ${mmss(chk.BLS.game)}; the model, replaying your recordings as played, gives ALS ${mmss(chk.ALS.model)} and BLS ${mmss(chk.BLS.model)}. ` +
+      `It sends every patient the moment a call appears, so it is harder on the fleet than you are when you stage a big incident. Read the two columns side by side: the change is the useful part, not the absolute minutes.`;
+
+    // per-call comparison
+    const first = sim => { const o = new Map(); sim.results.forEach(r => { if (r.n === 0 && !r.major) o.set(r.callId, r); }); return o; };
+    const fa = first(simA), fb = first(simB);
+    const rows = [...fa.values()].map(r => ({ r, x: r.arrive, y: fb.get(r.callId).arrive, how: fb.get(r.callId).how }))
+      .filter(o => Math.abs(o.x - o.y) >= 30).sort((p, q) => (q.x - q.y) - (p.x - p.y));
+    table($('#wCalls'), ['Call', 'Address', 'Patients', 'First patient', 'Current fleet', 'With changes', 'Change'],
+      rows.map(o => `<tr><td class="wrap">${esc(o.r.title)}</td><td class="wrap">${esc(o.r.address)}</td><td class="n">${o.r.pts}</td><td>${o.r.tier}</td><td>${chip(o.x)}</td><td>${chip(o.y)} <span class="muted small">${o.how}</span></td>${diff(o.x, o.y, ' min', true, v => v / 60)}</tr>`));
+  }
+  function savePlan() { dbSet('plan', plan); renderWhatIf(); }
+
+  $('#wAdd').addEventListener('click', () => {
+    plan.push({ count: (+$('#wSign').value) * Math.max(1, +$('#wCount').value || 1), tier: $('#wTier').value, station: +$('#wStation').value });
+    savePlan();
+  });
+  $('#wClear').addEventListener('click', () => { plan = []; savePlan(); });
+  ['#wSpeed', '#wRestALS', '#wRestBLS'].forEach(s => $(s).addEventListener('change', renderWhatIf));
+  $('#wSuggest').addEventListener('click', () => {
+    const btn = $('#wSuggest'); btn.disabled = true; btn.textContent = 'Working…';
+    setTimeout(() => {
+      const m = whatIfModel(), jobs = whatIfJobs($('#wSpeed').value);
+      const opt = { restALS: +$('#wRestALS').value || 44, restBLS: +$('#wRestBLS').value || 23 };
+      const tiers = ['ALS', 'BLS', 'FLY'].filter(t => $('#wSug' + t).checked);
+      const picks = SIM.greedy(jobs, SIM.applyChanges(m.fleet, plan, S.buildings), m.tm, opt, m.cands, tiers, 5);
+      picks.forEach(p => plan.push({ count: 1, tier: p.tier, station: p.station }));
+      $('#wSugNote').textContent = picks.length
+        ? 'Added one at a time: each pick is the single unit, anywhere, that most cuts patient waits given the picks before it. Stations that sit close together score almost the same, so treat the station as "this area".'
+        : 'No single added unit made a meaningful difference.';
+      btn.disabled = false; btn.textContent = 'Suggest the next 5 units';
+      savePlan();
+    }, 30);
+  });
+
   // ---------- wiring ----------
   document.querySelectorAll('#nav button').forEach(b => b.addEventListener('click', () => {
     document.querySelectorAll('#nav button').forEach(x => x.classList.toggle('active', x === b));
     document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + b.dataset.view));
+    if (b.dataset.view === 'whatif') renderWhatIf();
     if (b.dataset.view === 'map') { initMap(); setTimeout(() => { map.invalidateSize(); renderMap(); }, 50); }
   }));
   $('#fSpeed').addEventListener('change', renderSummary);
