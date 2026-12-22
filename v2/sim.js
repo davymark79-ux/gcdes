@@ -51,7 +51,7 @@
     // own clock (stretched or squeezed), and windows are laid end to end with 3 quiet hours between them.
     const placed = [];
     rec.calls.forEach(raw => {
-      const c = callInfo.get(raw.id); if (!c || c.guard || !raw.lat) return;
+      const c = callInfo.get(raw.id); if (!c || c.guard || c.transfer || !raw.lat) return; // transfers go to Critical Care units, not modeled here
       let best = [];
       (raw.snapshots || []).forEach(s => { if ((s.patients || []).length > best.length) best = s.patients; });
       if (!best.length) return;

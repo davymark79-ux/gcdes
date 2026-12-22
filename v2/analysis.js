@@ -97,6 +97,8 @@
   function analyzeCalls(rec, ctx) {
     const guard = guardMissionIds(ctx.missions);
     // Mountain rescue missions only accept ALS (or a helicopter) for patients, whatever the code
+    // Patient transfers / interfacility transports (codes ending in T) are run by Critical Care units, not ALS or BLS
+    const transferIds = new Set((ctx.missions || []).filter(m => { const c = (m.additional || {}).patient_us_code_possible || []; return c.length && c.every(x => /T$/.test(x)); }).map(m => String(m.id)));
     const mountain = new Set((ctx.missions || []).filter(m => (m.mission_categories || []).includes('mountain') || (m.prerequisites || {}).main_building === 28).map(m => String(m.id)));
     return rec.calls.map(c => {
       const clean = cleanReading(c);
@@ -117,9 +119,9 @@
         state: clean ? Object.fromEntries(Object.entries(clean.buttons).map(([k, b]) => [k, b.state])) : null,
         nearby: (c.snapshots.find(s => (s.nearby || []).length) || {}).nearby || [],
         units: [...units.values()], mutualAid: mutual,
-        patients, mountain: mountain.has(String(c.missionType)),
-        als: mountain.has(String(c.missionType)) ? patients.length : patients.filter(p => p.tier === 'ALS').length,
-        bls: mountain.has(String(c.missionType)) ? 0 : patients.filter(p => p.tier === 'BLS').length,
+        patients, mountain: mountain.has(String(c.missionType)), transfer: transferIds.has(String(c.missionType)),
+        als: transferIds.has(String(c.missionType)) ? 0 : mountain.has(String(c.missionType)) ? patients.length : patients.filter(p => p.tier === 'ALS').length,
+        bls: transferIds.has(String(c.missionType)) || mountain.has(String(c.missionType)) ? 0 : patients.filter(p => p.tier === 'BLS').length,
         missing: lastMissing ? lastMissing.missing : ''
       };
     });
@@ -133,6 +135,7 @@
       calls.forEach(c => {
         if (c.guard || !c.eta || !(k in c.eta)) return;
         if (c.emsOnly && !EMS_BUTTONS.has(k)) return;
+        if (c.transfer && k !== 'Critical Care') return;
         n++;
         const e = c.eta[k];
         if (e == null) none++; else vals.push(e);
@@ -227,7 +230,7 @@
     return {
       outOfService: vehicles.filter(v => v.fms_real === 6).map(v => ({ id: v.id, building: v.building_id, unit: name(v), station: station(v), group: vehicleGroup(v) })),
       shortStaffed: vehicles.filter(v => v.max_personnel_override && (v.assigned_personnel_count || 0) < v.max_personnel_override)
-        .map(v => ({ id: v.id, building: v.building_id, unit: name(v), station: station(v), group: vehicleGroup(v), have: v.assigned_personnel_count || 0, need: v.max_personnel_override })),
+        .map(v => ({ id: v.id, building: v.building_id, unit: name(v), station: station(v), group: vehicleGroup(v), have: v.assigned_personnel_count == null ? null : v.assigned_personnel_count, need: v.max_personnel_override })),
       extensionsOff: buildings.flatMap(b => (b.extensions || []).filter(e => !e.enabled).map(e => ({ station: b.caption, extension: e.caption }))),
       missingCustomType: vehicles.filter(v => ([5, 27, 50].includes(v.vehicle_type)) && !['ALS', 'BLS'].includes(v.vehicle_type_caption))
         .map(v => ({ unit: name(v), station: station(v), group: vehicleGroup(v) })),
